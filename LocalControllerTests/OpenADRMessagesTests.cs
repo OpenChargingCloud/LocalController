@@ -426,7 +426,7 @@ namespace cloud.charging.open.LocalController.Tests
 
             var lc = await AController();
 
-            await Until(() => vtn.Connected == 1, "the controller connecting");
+            await Until(() => vtn.Connected == 1 && lc.GridOperatorEndpointOf(vtn.URL) is not null, "the controller connecting, on both ends");
 
             vtn.FailEventsWith = 404;
 
