@@ -30,6 +30,8 @@ using org.GraphDefined.Vanaheimr.Hermod.SSH;
 using org.GraphDefined.Vanaheimr.Hermod.SSH.Client;
 using org.GraphDefined.Vanaheimr.Hermod.Messaging;
 
+using cloud.charging.open.protocols.WWCP.SSH;
+using cloud.charging.open.protocols.WWCP.NetworkingNode;
 using cloud.charging.open.protocols.WWCP.Node.TestKit;
 
 #endregion
@@ -112,6 +114,20 @@ namespace cloud.charging.open.LocalController.Tests
                };
 
         /// <summary>
+        /// A client of the subsystem, to sign in as the given login with the
+        /// given key.
+        /// </summary>
+        private SshMessageClient ClientAs(String Id, ISshHostKey Key)
+
+            => new (new SshMessageClientOptions {
+                        Host          = "127.0.0.1",
+                        Port          = Controller.SSHPort!.Value,
+                        Ssh           = SSHAs(Id, Key),
+                        Subsystem     = Subsystem,
+                        Subprotocols  = [ "ocpp2.1" ]
+                    });
+
+        /// <summary>
         /// A client of the subsystem, signing in as the given login with the
         /// given key: the connection and what it was sent, or why it was not
         /// let in.
@@ -122,13 +138,7 @@ namespace cloud.charging.open.LocalController.Tests
 
             var received = new ConcurrentQueue<JArray>();
 
-            var client   = new SshMessageClient(new SshMessageClientOptions {
-                                                    Host          = "127.0.0.1",
-                                                    Port          = Controller.SSHPort!.Value,
-                                                    Ssh           = SSHAs(Id, Key),
-                                                    Subsystem     = Subsystem,
-                                                    Subprotocols  = [ "ocpp2.1" ]
-                                                });
+            var client   = ClientAs(Id, Key);
 
             // Before the connection is there, so that nothing said on it goes
             // past unheard.
@@ -148,6 +158,31 @@ namespace cloud.charging.open.LocalController.Tests
             catch (Exception e)
             {
                 return (null, received, e.Message);
+            }
+
+        }
+
+        /// <summary>
+        /// The REFUSED the subsystem answers the given login with, or null
+        /// where it was let in - and then let go of again at once.
+        /// </summary>
+        private async Task<SshMessageRefusedException?> RefusalOf(String       Id,
+                                                                  ISshHostKey  Key)
+        {
+
+            try
+            {
+
+                var connection = await ClientAs(Id, Key).ConnectAsync().WaitAsync(TimeSpan.FromSeconds(15));
+
+                await connection.Close(MessageCloseCode.NormalClosure, "not meant to be let in");
+
+                return null;
+
+            }
+            catch (SshMessageRefusedException refused)
+            {
+                return refused;
             }
 
         }
@@ -298,6 +333,58 @@ namespace cloud.charging.open.LocalController.Tests
 
             await tool!.   Close(MessageCloseCode.NormalClosure, "done");
             await station!.Close(MessageCloseCode.NormalClosure, "done");
+
+        }
+
+        #endregion
+
+        #region ASecondSessionOfATool_IsRefused_WhileTheFirstAnswers()
+
+        /// <summary>
+        /// A second session of a tool's account, while the first is alive and
+        /// answers, is refused as connection-exists with a time to try again
+        /// after, and the first stays and is answered (EVQI R7). The tool is
+        /// judged as the SSH server of the stations judges a station: by the
+        /// pair of who signed in and whom it connects as - for a tool its
+        /// account twice - and not by the login alone.
+        /// </summary>
+        [Test]
+        public async Task ASecondSessionOfATool_IsRefused_WhileTheFirstAnswers()
+        {
+
+            await GiveTheAdministratorAKey();
+
+            var account                  = LocalController.DefaultAdminUser.ToString();
+
+            var (tool, received, toolWhy) = await Connect(account, adminKey);
+
+            Assert.That(tool, Is.Not.Null, toolWhy);
+
+            var refusal                  = await RefusalOf(account, adminKey);
+
+            Assert.That(refusal, Is.Not.Null, "A second session of the tool was let in beside the first.");
+
+            var identity                 = WWCPSshServer.IdentityOf(NetworkingNode_Id.Parse(account), NetworkingNode_Id.Parse(account));
+
+            Assert.Multiple(() => {
+
+                Assert.That(refusal!.Code,         Is.EqualTo(SshMessageRefusal.ConnectionExists), refusal.Message);
+                Assert.That(refusal.RetryAfter,    Is.Not.Null.And.GreaterThan(TimeSpan.Zero),     refusal.Message);
+                Assert.That(refusal.Description,   Does.Contain(identity),
+                            "The tool is not judged by the pair of its account and the node it connects as.");
+
+                Assert.That(tool!.IsAlive,         Is.True, "The first session was let go of for the second.");
+
+            });
+
+            var answer = await AskForTheStationPort(tool!, received, "Running");
+
+            Assert.That(answer?[0].Value<Int32>(), Is.EqualTo(3), $"The first session is no longer answered: {answer?.ToString() ?? "no answer"}");
+
+            Assert.That(Controller.CommissioningTools.Select(id => id.ToString()), Is.EqualTo(new[] { account }),
+                        "The second session is counted as a tool.");
+
+            await tool!.Close(MessageCloseCode.NormalClosure, "done");
 
         }
 
