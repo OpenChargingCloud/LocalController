@@ -304,6 +304,8 @@ namespace cloud.charging.open.LocalController.Tests
 
             csms          = new CSMS(csmsPort);
 
+            var pinned = false;
+
             controller    = await TestPorts.StartedOnFreshPorts(() => {
 
                                 port      = TestPorts.Free();
@@ -339,8 +341,15 @@ namespace cloud.charging.open.LocalController.Tests
 
                                 Assert.That(lc.TrySetUplinkPassword(User_Id.Parse("lc002"), ThePassword, out var loginError), Is.True, loginError);
 
-                                Assert.That(lc.WebSocketLogins.TryAddKeyPin(User_Id.Parse("cs001"), KeyPin.FromKey(cs001Key).ToHex(), "bay 1", null, null, null, out _, out var error1), Is.True, error1);
-                                Assert.That(lc.WebSocketLogins.TryAddKeyPin(User_Id.Parse("cs002"), KeyPin.FromKey(cs002Key).ToHex(), "bay 2", null, null, null, out _, out var error2), Is.True, error2);
+                                // The key pins are kept in the logins file of the directory, which a
+                                // start given up on for a taken port leaves behind: a second attempt
+                                // reads them back, and would be told they are there already.
+                                if (!pinned)
+                                {
+                                    Assert.That(lc.WebSocketLogins.TryAddKeyPin(User_Id.Parse("cs001"), KeyPin.FromKey(cs001Key).ToHex(), "bay 1", null, null, null, out _, out var error1), Is.True, error1);
+                                    Assert.That(lc.WebSocketLogins.TryAddKeyPin(User_Id.Parse("cs002"), KeyPin.FromKey(cs002Key).ToHex(), "bay 2", null, null, null, out _, out var error2), Is.True, error2);
+                                    pinned = true;
+                                }
 
                                 return lc;
 
