@@ -773,6 +773,44 @@ namespace cloud.charging.open.LocalController.Tests
 
         #endregion
 
+        #region ASecurityEventWhileTheCSMSIsAway_IsToldOnceItIsBack()
+
+        /// <summary>
+        /// What happens while the CSMS is out of reach is kept, and told once it is back: the controller
+        /// sends what waited as soon as it is connected again - once, and without being asked to register.
+        /// </summary>
+        [Test]
+        public async Task ASecurityEventWhileTheCSMSIsAway_IsToldOnceItIsBack()
+        {
+
+            await csms.DisposeAsync();
+
+            var giveUp = DateTimeOffset.UtcNow + Guard;
+
+            while (DateTimeOffset.UtcNow < giveUp && controller.CSMSConnected)
+                await Task.Delay(50);
+
+            Assert.That(controller.CSMSConnected, Is.False, "The controller saw the CSMS go" + Environment.NewLine + Log);
+
+            controller.SshSecurityEvent(null, "ReconfigurationOfSecurityParameters", "while the CSMS was away");
+
+            csms = new CSMS(csmsPort);
+
+            var told = await csms.SentRequest("SecurityEventNotification",
+                                              payload => payload["techInfo"]?.Value<String>() == "while the CSMS was away",
+                                              Guard);
+
+            Assert.That(told, Is.Not.Null, "The CSMS was told, once it was back; it got: " + String.Join(", ", csms.Requests("BootNotification").Length + " boot", csms.Requests("SecurityEventNotification").Length + " security") + Environment.NewLine + Log);
+
+            Assert.That(csms.Requests("SecurityEventNotification").
+                             Count(request => (request[3] as JObject)?["techInfo"]?.Value<String>() == "while the CSMS was away"),
+                        Is.EqualTo(1),
+                        "How often the CSMS was told");
+
+        }
+
+        #endregion
+
         #region ASecurityEventBeforeTheCSMSIsThere_IsToldOnceItAcceptsTheController()
 
         /// <summary>
