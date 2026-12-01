@@ -165,6 +165,91 @@ namespace cloud.charging.open.LocalController.Tests
 
         #endregion
 
+        #region AChangeThroughTheNode_IsWhatOCPPReads()
+
+        /// <summary>
+        /// A change of the station port as every message server is changed - by
+        /// the node, as its JSON API and its page change it (round 4) - is what
+        /// OCPP reads of its server: one section, kept by the port.
+        /// </summary>
+        [Test]
+        public async Task AChangeThroughTheNode_IsWhatOCPPReads()
+        {
+
+            var change = await Controller.TryUpdateMessageServer(
+                                   Controller.StationPort!,
+                                   new JObject(new JProperty("logging", new JObject(new JProperty("pings", true))))
+                               );
+
+            Assert.That(change.Changed, Is.True, change.Error);
+
+            Assert.Multiple(() => {
+                Assert.That(Controller.OCPPServerSettings.Logging?.Pings,                    Is.True, "OCPP did not read what the node changed.");
+                Assert.That(Controller.OCPPServerConfigurationJSON()["logging"]?["pings"]?.Value<Boolean>(),  Is.True);
+            });
+
+        }
+
+        #endregion
+
+        #region TheStationPort_IsSaidAsEveryMessageServer()
+
+        /// <summary>
+        /// The charging station server is said as every message server is - its
+        /// protocol, its section, who is connected - and what OCPP says of it
+        /// beside is still there: where the stations reach it over SSH, and how
+        /// many have a key.
+        /// </summary>
+        [Test]
+        public void TheStationPort_IsSaidAsEveryMessageServer()
+        {
+
+            var json = Controller.OCPPServerConfigurationJSON();
+
+            Assert.Multiple(() => {
+
+                Assert.That(json["protocol"]?.Value<String>(),                        Is.EqualTo("OCPP"));
+                Assert.That(json["section"]?. Value<String>(),                        Is.EqualTo("webSocketServer"));
+                Assert.That(json["connected"],                                        Is.InstanceOf<JArray>());
+                Assert.That(json["maxConnections"]?.Value<Int32>(),                   Is.EqualTo(50));
+
+                Assert.That(json["ssh"]?["state"]?["stationsWithAKey"]?.Value<Int32>(),  Is.EqualTo(0));
+                Assert.That(json["ssh"]?["state"]?.Value<JObject>()?.ContainsKey("url"),  Is.True);
+                Assert.That(json["file"]?.Value<String>(),                            Is.EqualTo(Controller.ConfigFile.Path));
+
+            });
+
+        }
+
+        #endregion
+
+        #region ATLSOnlyChangeWithoutACertificate_IsRefusedInOCPPsWords()
+
+        /// <summary>
+        /// A change that leaves only ways in over TLS, while there is nothing to
+        /// present, is refused - by the node as well - in OCPP's words: its
+        /// security profiles 2 and 3.
+        /// </summary>
+        [Test]
+        public async Task ATLSOnlyChangeWithoutACertificate_IsRefusedInOCPPsWords()
+        {
+
+            Assert.That(Controller.OCPPServerHasCertificate, Is.False, "The controller has something to present.");
+
+            var change = await Controller.TryUpdateMessageServer(
+                                   Controller.StationPort!,
+                                   new JObject(new JProperty("clientAuthentication", new JArray("tlsClientCertificate")))
+                               );
+
+            Assert.Multiple(() => {
+                Assert.That(change.Changed,  Is.False);
+                Assert.That(change.Error,    Does.Contain("security profiles 2 and 3"));
+            });
+
+        }
+
+        #endregion
+
         #region SwitchedOff_TheStationPortStops()
 
         /// <summary>
