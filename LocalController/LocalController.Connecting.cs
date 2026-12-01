@@ -564,24 +564,38 @@ namespace cloud.charging.open.LocalController
 
         #endregion
 
-        #region (protected override) FlushOfflineQueueOf(Version) / QueueSecurityEvent(Version, Type, TechInfo)
+        #region (protected override) ReadyToSend(Connection) / ReportSecurityEvent(Connection, Type, TechInfo)
 
         /// <summary>
-        /// Send what this controller kept for its CSMS while it was out of
-        /// reach.
+        /// The CSMS of the given connection may be sent to now: send what this
+        /// controller kept for it while it was out of reach. A local controller
+        /// speaks OCPP 2.1 upwards alone, so nothing waits on any other.
         /// </summary>
-        protected override Task FlushOfflineQueueOf(OCPPVersion Version)
+        protected override Task ReadyToSend(ConnectionEntry Connection)
 
-            => lc01.FlushOfflineQueueAsync();
+            => Connection.Use         == ConnectionUse.OCPP &&
+               Connection.OCPPVersion == OCPPVersion.OCPP2_1
+                   ? lc01.FlushOfflineQueueAsync()
+                   : Task.CompletedTask;
 
         /// <summary>
-        /// Tell the CSMS of a security event, now or once it is in reach.
+        /// Tell the CSMS of a security event of the given connection, or of
+        /// this controller itself, now or once it is in reach - once: the node
+        /// asks it of every version of OCPP, and this controller has its 2.1
+        /// node alone to tell it by.
         /// </summary>
-        protected override void QueueSecurityEvent(OCPPVersion  Version,
-                                                   String       Type,
-                                                   String       TechInfo)
+        protected override void ReportSecurityEvent(ConnectionEntry?  Connection,
+                                                    String            Type,
+                                                    String            TechInfo)
         {
+
+            if (Connection is not null &&
+               (Connection.Use         != ConnectionUse.OCPP ||
+                Connection.OCPPVersion != OCPPVersion.OCPP2_1))
+                return;
+
             _ = lc01.QueueSecurityEventAsync(OCPPv2_1.SecurityEventType.Parse(Type), TechInfo);
+
         }
 
         #endregion

@@ -251,6 +251,8 @@ namespace cloud.charging.open.LocalController.Tests
         private CSMS             csms        = default!;
         private LocalController  controller  = default!;
         private IPPort           port;
+        private IPPort           csmsPort;
+        private Boolean          pinned;
 
         private KeyPin           currentPin  = default!;
         private KeyPin           nextPin     = default!;
@@ -300,60 +302,13 @@ namespace cloud.charging.open.LocalController.Tests
 
             #endregion
 
-            var csmsPort  = TestPorts.Free();
+            csmsPort      = TestPorts.Free();
 
             csms          = new CSMS(csmsPort);
 
-            var pinned = false;
+            pinned        = false;
 
-            controller    = await TestPorts.StartedOnFreshPorts(() => {
-
-                                port      = TestPorts.Free();
-
-                                var lc    = TestControllers.New(
-                                                directory,
-                                                new JObject(
-
-                                                    new JProperty("nts",  new JObject(new JProperty("groups", new JObject(new JProperty("legal", new JObject(new JProperty("enabled", false))))))),
-                                                    new JProperty("ocpp", new JObject(new JProperty("nodeId", "lc002"))),
-
-                                                    new JProperty("webSocketServer", new JObject(
-                                                        new JProperty("enabled",           true),
-                                                        new JProperty("address",           "127.0.0.1"),
-                                                        new JProperty("port",              port.ToUInt16()),
-                                                        new JProperty("clientAuthentication",  new JArray("httpAuthOverTLS", "tlsClientCertificate"))
-                                                    )),
-
-                                                    new JProperty("csms", new JObject(
-                                                        new JProperty("enabled",                true),
-                                                        new JProperty("url",                    $"ws://127.0.0.1:{csmsPort}"),
-                                                        new JProperty("securityProfile",        1),
-                                                        // The CSMS here speaks the plain OCPP frame alone.
-                                                        new JProperty("networkingMode",         "standard"),
-                                                        new JProperty("reconnectInitialDelay",  1),
-                                                        new JProperty("reconnectMaxDelay",      2)
-                                                    ))
-
-                                                )
-                                            );
-
-                                lc.Log.OnLogged += entry => said.Enqueue(entry.Message);
-
-                                Assert.That(lc.TrySetUplinkPassword(User_Id.Parse("lc002"), ThePassword, out var loginError), Is.True, loginError);
-
-                                // The key pins are kept in the logins file of the directory, which a
-                                // start given up on for a taken port leaves behind: a second attempt
-                                // reads them back, and would be told they are there already.
-                                if (!pinned)
-                                {
-                                    Assert.That(lc.WebSocketLogins.TryAddKeyPin(User_Id.Parse("cs001"), KeyPin.FromKey(cs001Key).ToHex(), "bay 1", null, null, null, out _, out var error1), Is.True, error1);
-                                    Assert.That(lc.WebSocketLogins.TryAddKeyPin(User_Id.Parse("cs002"), KeyPin.FromKey(cs002Key).ToHex(), "bay 2", null, null, null, out _, out var error2), Is.True, error2);
-                                    pinned = true;
-                                }
-
-                                return lc;
-
-                            });
+            controller    = await StartTheController();
 
             var giveUp = DateTimeOffset.UtcNow + Guard;
 
@@ -367,6 +322,65 @@ namespace cloud.charging.open.LocalController.Tests
             });
 
         }
+
+        #region (private) StartTheController()
+
+        /// <summary>
+        /// Start the controller 'lc002' in the directory of the test, with its CSMS at the port of the
+        /// test - whether a CSMS listens there or not.
+        /// </summary>
+        private Task<LocalController> StartTheController()
+
+            => TestPorts.StartedOnFreshPorts(() => {
+
+                port      = TestPorts.Free();
+
+                var lc    = TestControllers.New(
+                                directory,
+                                new JObject(
+
+                                    new JProperty("nts",  new JObject(new JProperty("groups", new JObject(new JProperty("legal", new JObject(new JProperty("enabled", false))))))),
+                                    new JProperty("ocpp", new JObject(new JProperty("nodeId", "lc002"))),
+
+                                    new JProperty("webSocketServer", new JObject(
+                                        new JProperty("enabled",           true),
+                                        new JProperty("address",           "127.0.0.1"),
+                                        new JProperty("port",              port.ToUInt16()),
+                                        new JProperty("clientAuthentication",  new JArray("httpAuthOverTLS", "tlsClientCertificate"))
+                                    )),
+
+                                    new JProperty("csms", new JObject(
+                                        new JProperty("enabled",                true),
+                                        new JProperty("url",                    $"ws://127.0.0.1:{csmsPort}"),
+                                        new JProperty("securityProfile",        1),
+                                        // The CSMS here speaks the plain OCPP frame alone.
+                                        new JProperty("networkingMode",         "standard"),
+                                        new JProperty("reconnectInitialDelay",  1),
+                                        new JProperty("reconnectMaxDelay",      2)
+                                    ))
+
+                                )
+                            );
+
+                lc.Log.OnLogged += entry => said.Enqueue(entry.Message);
+
+                Assert.That(lc.TrySetUplinkPassword(User_Id.Parse("lc002"), ThePassword, out var loginError), Is.True, loginError);
+
+                // The key pins are kept in the logins file of the directory, which a
+                // start given up on for a taken port leaves behind: a second attempt
+                // reads them back, and would be told they are there already.
+                if (!pinned)
+                {
+                    Assert.That(lc.WebSocketLogins.TryAddKeyPin(User_Id.Parse("cs001"), KeyPin.FromKey(cs001Key).ToHex(), "bay 1", null, null, null, out _, out var error1), Is.True, error1);
+                    Assert.That(lc.WebSocketLogins.TryAddKeyPin(User_Id.Parse("cs002"), KeyPin.FromKey(cs002Key).ToHex(), "bay 2", null, null, null, out _, out var error2), Is.True, error2);
+                    pinned = true;
+                }
+
+                return lc;
+
+            });
+
+        #endregion
 
         [TearDown]
         public async Task StopIt()
@@ -721,6 +735,79 @@ namespace cloud.charging.open.LocalController.Tests
                 Assert.That(tlsServer["RawPublicKeys"].Value,                  Is.EqualTo("Off"));
 
             });
+
+        }
+
+        #endregion
+
+        #region ASecurityEventOfTheControllerItself_IsToldOnce()
+
+        /// <summary>
+        /// A security event of the controller itself, on no connection of its own - a key of its SSH
+        /// client rotated, say - is told to the CSMS once. The node asks it of every version of OCPP
+        /// it may speak, and a local controller speaks 2.1 alone: told by its 2.1 node for each of
+        /// them, the CSMS would have it twice. A second event is the mark that the first was sent
+        /// in full: the controller's queue keeps the order.
+        /// </summary>
+        [Test]
+        public async Task ASecurityEventOfTheControllerItself_IsToldOnce()
+        {
+
+            controller.SshSecurityEvent(null, "ReconfigurationOfSecurityParameters", "the first of the controller's own");
+            controller.SshSecurityEvent(null, "ReconfigurationOfSecurityParameters", "the second of the controller's own");
+
+            var second = await csms.SentRequest("SecurityEventNotification",
+                                                payload => payload["techInfo"]?.Value<String>() == "the second of the controller's own",
+                                                TimeSpan.FromSeconds(15));
+
+            Assert.That(second, Is.Not.Null, "The CSMS was told of the second event" + Environment.NewLine + Log);
+
+            var told = csms.Requests("SecurityEventNotification").
+                            Select(request => (request[3] as JObject)?["techInfo"]?.Value<String>()).
+                            Where (techInfo => techInfo == "the first of the controller's own").
+                            Count();
+
+            Assert.That(told, Is.EqualTo(1), "How often the CSMS was told of the first event");
+
+        }
+
+        #endregion
+
+        #region ASecurityEventBeforeTheCSMSIsThere_IsToldOnceItAcceptsTheController()
+
+        /// <summary>
+        /// What happens before the CSMS is in reach is kept, and told once the CSMS has accepted the
+        /// controller - once. The controller starts while no CSMS listens yet, and is asked to register,
+        /// as after a reboot.
+        /// </summary>
+        [Test]
+        public async Task ASecurityEventBeforeTheCSMSIsThere_IsToldOnceItAcceptsTheController()
+        {
+
+            await controller.DisposeAsync();
+            await csms.      DisposeAsync();
+
+            controller = await StartTheController();
+
+            Assert.That(controller.CSMSConnected, Is.False, "No CSMS listens yet" + Environment.NewLine + Log);
+
+            controller.SshSecurityEvent(null, "ReconfigurationOfSecurityParameters", "before the CSMS was there");
+
+            // Registering is asked for, as after a reboot - sent once the CSMS is in reach.
+            _ = controller.SendBootNotifications();
+
+            csms = new CSMS(csmsPort);
+
+            var told = await csms.SentRequest("SecurityEventNotification",
+                                              payload => payload["techInfo"]?.Value<String>() == "before the CSMS was there",
+                                              Guard);
+
+            Assert.That(told, Is.Not.Null, "The CSMS was told, once it accepted the controller" + Environment.NewLine + Log);
+
+            Assert.That(csms.Requests("SecurityEventNotification").
+                             Count(request => (request[3] as JObject)?["techInfo"]?.Value<String>() == "before the CSMS was there"),
+                        Is.EqualTo(1),
+                        "How often the CSMS was told");
 
         }
 
