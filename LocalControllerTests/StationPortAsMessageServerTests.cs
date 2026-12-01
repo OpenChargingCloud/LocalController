@@ -21,6 +21,7 @@ using Newtonsoft.Json.Linq;
 
 using NUnit.Framework;
 
+using cloud.charging.open.protocols.OCPP.Node.Serving;
 using cloud.charging.open.protocols.WWCP.Node.TestKit;
 using cloud.charging.open.protocols.WWCP.Node.Connections;
 
@@ -127,6 +128,37 @@ namespace cloud.charging.open.LocalController.Tests
                 Assert.That(Controller.OCPPServerConfigurationJSON()["state"]?["waitingForARestart"]?.Values<String>(),
                             Has.Member("maxConnections"));
 
+            });
+
+        }
+
+        #endregion
+
+        #region UnencryptedByChoice_IsSaid()
+
+        /// <summary>
+        /// A station port that has a certificate to present, and is unencrypted
+        /// because security profile 1 alone is allowed, says so at its start.
+        /// </summary>
+        [Test]
+        public void UnencryptedByChoice_IsSaid()
+        {
+
+            Assert.That(Controller.Certificates.TryCreateServerKey(StationPortCertificates.Listener, null, AsNext: false, out _, out var keyError), Is.True, keyError);
+            Assert.That(Controller.OCPPServerHasCertificate, Is.True, "The controller has nothing to present.");
+
+            var since = DateTimeOffset.UtcNow;
+
+            // Opened anew, with a key to present and profile 1 alone allowed.
+            Assert.That(Controller.TryUpdateOCPPServerConfiguration(new JObject(new JProperty("enabled", false)), out var error), Is.True, error);
+            Assert.That(Controller.TryUpdateOCPPServerConfiguration(new JObject(new JProperty("enabled", true)),  out error),     Is.True, error);
+
+            Assert.Multiple(() => {
+                Assert.That(Controller.OCPPServerRunning,  Is.True);
+                Assert.That(Controller.OCPPServerTLS,      Is.False);
+                Assert.That(Controller.Log.Recent(1000).Any(entry => entry.Timestamp >= since &&
+                                                                     entry.Message.Contains("(security profile 1) is allowed, so the charging station port is unencrypted")),
+                            Is.True, "That the port is unencrypted by choice was not said.");
             });
 
         }
