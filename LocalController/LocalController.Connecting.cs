@@ -152,6 +152,10 @@ namespace cloud.charging.open.LocalController
                                                         _ = ApplyConnectionChanges();
                                                 };
 
+            // What each back end above may do, by the rights of its peer - the
+            // primary everything, as before (Node-Connections-Concept.md, 3.6).
+            UsePeerRights();
+
             SshKey = new SshClientKey(
                          System.IO.Path.Combine(Connections.Path, SshClientKey.DirectoryName),
                          $"localcontroller@{Environment.MachineName}",
