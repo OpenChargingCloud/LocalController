@@ -130,9 +130,11 @@ away later - restarted, deployed again - is connected again by itself: after
 long after every attempt that fails, up to `reconnectMaxDelay`. So is one that
 answers "not yet" - 408, 429, or a 5xx from a proxy whose CSMS is still
 starting - though not before a `Retry-After` it sends, five minutes at most. An
-answer that means no, such as a wrong password, is final, whether it comes at
-the start or on the way back: the connection is not tried again until it is
-changed or the controller restarted. The Connections page says which of these
+answer that means no, such as a wrong password, is final for now, whether it
+comes at the start or on the way back: the connection is tried again after five
+minutes, twice as long after every such answer in a row, an hour at most - the
+password may be set right at the CSMS meanwhile -, and at once when it is
+changed. The Connections page says which of these
 it is for each, and the CSMS page whether a line is up and since when.
 
 A connection signs in with a password or a one-time token - bound to the TLS

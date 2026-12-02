@@ -285,7 +285,7 @@ namespace cloud.charging.open.LocalController.Tests
 
             var saidBy = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(2);
 
-            while (DateTimeOffset.UtcNow < saidBy && downstream?.CSMSLastProblem?.Contains("not tried again") != true)
+            while (DateTimeOffset.UtcNow < saidBy && downstream?.CSMSLastProblem?.Contains("tried again in") != true)
                 await Task.Delay(50);
 
         }
@@ -410,9 +410,11 @@ namespace cloud.charging.open.LocalController.Tests
                 Assert.That(downstream.CSMSLastProblem,  Is.Not.Null,
                             "The connection failed and nothing says why.");
 
-                // An answer that means no is not asked again: a wrong password
-                // does not get better for being tried every few seconds.
-                Assert.That(downstream.CSMSLastProblem,  Does.Contain("that answer is final").And.Contain("not tried again"),
+                // An answer that means no is asked again only after a long
+                // while: a wrong password does not get better for being tried
+                // every few seconds, but it may be set right at the CSMS
+                // (Achim, 2026-12-02).
+                Assert.That(downstream.CSMSLastProblem,  Does.Contain("that answer is final").And.Contain("tried again in 5 min").And.Not.Contain("not tried again"),
                             "What the controller says of a refusal does not say that it is final.");
 
                 // And a controller whose backend refused it is still a
@@ -717,7 +719,7 @@ namespace cloud.charging.open.LocalController.Tests
                 Assert.That(client.KeepsTrying,          Is.False,
                             "The client still connects to a CSMS that turns it away, so this test tests nothing.");
                 Assert.That(downstream.CSMSConnected,    Is.False);
-                Assert.That(downstream.CSMSLastProblem,  Does.Contain("that answer is final").And.Contain("not tried again"),
+                Assert.That(downstream.CSMSLastProblem,  Does.Contain("that answer is final").And.Contain("tried again in 5 min").And.Not.Contain("not tried again"),
                             "The controller says of a CSMS that turned it away that it is connected to again.");
             });
 
@@ -762,7 +764,7 @@ namespace cloud.charging.open.LocalController.Tests
                     Assert.That(client.KeepsTrying,          Is.False,
                                 "The client still connects to a CSMS that turns it away, so this test tests nothing.");
                     Assert.That(downstream.CSMSConnected,    Is.False);
-                    Assert.That(downstream.CSMSLastProblem,  Does.Contain("that answer is final").And.Contain("not tried again"),
+                    Assert.That(downstream.CSMSLastProblem,  Does.Contain("that answer is final").And.Contain("tried again in 5 min").And.Not.Contain("not tried again"),
                                 "The controller says of a CSMS that turned it away that it is connected to again.");
                 });
 

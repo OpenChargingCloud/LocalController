@@ -430,11 +430,12 @@ namespace cloud.charging.open.LocalController.Tests
             // What it is said to be instead is its kind with its article: it
             // was the whole of Describe() after an "a" - "but a TLS root -
             // what a server this node connects to may chain to: a time
-            // server, a backend."
+            // server, a backend." The sentence ends there; after it, when it is
+            // tried again (Achim, 2026-12-02).
             Assert.Multiple(() => {
                 Assert.That(controller.CSMSConnected,      Is.False);
                 Assert.That(controller.CSMSLastProblem,    Does.Contain("is not a TLS identity").And.
-                                                           EndWith("is not a TLS identity this local controller could sign in with, but a TLS root."));
+                                                           Contain("is not a TLS identity this local controller could sign in with, but a TLS root. It is tried again in 5 min."));
             });
 
         }
