@@ -134,7 +134,7 @@ answer that means no, such as a wrong password, is final for now, whether it
 comes at the start or on the way back: the connection is tried again after five
 minutes, twice as long after every such answer in a row, an hour at most - the
 password may be set right at the CSMS meanwhile -, and at once when it is
-changed. The Connections page says which of these
+saved, changed or not. The Connections page says which of these
 it is for each, and the CSMS page whether a line is up and since when.
 
 A connection signs in with a password or a one-time token - bound to the TLS
