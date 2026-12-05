@@ -442,6 +442,21 @@ namespace cloud.charging.open.LocalController.Tests
         private String Log
             => String.Join(Environment.NewLine, said);
 
+        /// <summary>
+        /// Whether the log says the given text within ThroughWithin.
+        /// </summary>
+        private async Task<Boolean> UntilSaid(String Text)
+        {
+
+            var giveUp = DateTimeOffset.UtcNow + ThroughWithin;
+
+            while (DateTimeOffset.UtcNow < giveUp && !Log.Contains(Text))
+                await Task.Delay(100);
+
+            return Log.Contains(Text);
+
+        }
+
         private async Task<Boolean> UntilConnected(String Id)
         {
 
@@ -608,9 +623,15 @@ namespace cloud.charging.open.LocalController.Tests
 
             await ACSMSThatConnects("cs009", Identity: identity);
 
+            // Refused once before it is watched to stay out: its first attempt
+            // takes up to 4.5 s alone and longer beside other suites, past the
+            // 6 s NeverConnected watches for (said in the log or not).
+            var refusal  = $"is the WebSocket login '{CSMSName}''s, and it asked to connect as 'cs009'";
+            var refused  = await UntilSaid(refusal);
+
             Assert.Multiple(async () => {
+                Assert.That(refused,                     Is.True, $"the CSMS was not refused within {ThroughWithin.TotalSeconds} s:{Environment.NewLine}{Log}");
                 Assert.That(await NeverConnected(null),  Is.True, "the certificate of the CSMS let a charging station in");
-                Assert.That(Log,                         Does.Contain($"is the WebSocket login '{CSMSName}''s, and it asked to connect as 'cs009'"));
             });
 
         }
@@ -657,11 +678,13 @@ namespace cloud.charging.open.LocalController.Tests
 
             await ACSMSThatConnects(CSMSName.ToString(), OneTimePass: true, Bound: false, HTTPVersion: "3");
 
-            var never = await NeverConnected(id);
+            // Refused once before it is watched to stay out: see ItsCertificate_OpensNoStationsPath.
+            var refused  = await UntilSaid("has to open its WebSocket over HTTP/3 and bind its one-time password");
+            var never    = await NeverConnected(id);
 
             Assert.Multiple(() => {
-                Assert.That(never,  Is.True, "a one-time password that is not bound was let in");
-                Assert.That(Log,    Does.Contain("has to open its WebSocket over HTTP/3 and bind its one-time password"));
+                Assert.That(refused,  Is.True, $"the CSMS was not refused within {ThroughWithin.TotalSeconds} s:{Environment.NewLine}{Log}");
+                Assert.That(never,    Is.True, "a one-time password that is not bound was let in");
             });
 
         }
