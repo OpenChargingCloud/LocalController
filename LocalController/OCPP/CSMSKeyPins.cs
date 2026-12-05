@@ -366,9 +366,10 @@ namespace cloud.charging.open.LocalController.OCPP
 
         }
 
-        public void ConnectAgain(String Id)
+        public void ConnectAgain(String Id, Boolean AtTheNextConnect)
         {
-            if (Id == LineId)
+            // A line that is up stays up for a change the system made by itself.
+            if (Id == LineId && !AtTheNextConnect)
                 connectAgain();
         }
 
