@@ -413,10 +413,10 @@ namespace cloud.charging.open.LocalController.Tests
             // What a client of this process learns of a server - that it is reached over HTTP/3
             // as well (Alt-Svc, RFC 7838) - is kept for the process, by its address and port. The
             // port of the controller is picked at random, and a server of an earlier test may have
-            // had it and said so. This CSMS is new and has heard nothing: asked over HTTP/3 instead,
-            // the controller answers a certificate it does not accept with a 403, which a connection
-            // takes as final for a while, where over TCP the handshake fails and is tried again at
-            // once.
+            // had it and said so. This CSMS is new and has heard nothing, and asks as a new one
+            // does: over TCP. (A certificate refused over HTTP/3 fails the handshake there as over
+            // TCP since Hermod 3037964f, and is tried over TCP again at once; before, it was
+            // answered with a 403, which a connection takes as final for a while.)
             WebSocketAlternativeServices.Forget(URL.Parse($"wss://127.0.0.1:{port}/"));
 
             csms = await TestPorts.StartedOnFreshPorts(Made);
