@@ -17,16 +17,12 @@
 
 #region Usings
 
-using Newtonsoft.Json.Linq;
-
 using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Hermod;
-using org.GraphDefined.Vanaheimr.Hermod.Messaging;
 
 using OCPPv2_1    = cloud.charging.open.protocols.OCPPv2_1;
 using OCPPv2_1_LC = cloud.charging.open.protocols.OCPPv2_1.LocalController;
 
-using cloud.charging.open.LocalController.OCPP;
 using cloud.charging.open.protocols.OCPP.Node;
 using cloud.charging.open.protocols.WWCP.Node.Certificates;
 
@@ -37,34 +33,36 @@ namespace cloud.charging.open.LocalController
 
     /// <summary>
     /// The key pins of the station port as the CSMS sees them: EVQICtrlr[TLSServer] of this local
-    /// controller's own Device Model (white paper "Key Pins and TLS 1.3 Raw Public Keys for Local
-    /// Controllers", sections 5.5 and 7.4) - the pins of the current and of the announced next key,
-    /// when the current one was made, and the switch to the next key when the CSMS writes its pin into
-    /// ActiveKeyPin.
+    /// controller's own Device Model (Key Pins Specification 0.2, sections 7.2 and 9; Achim,
+    /// 2026-12-07) - the pins of every key that has not ended, the one presented now first, and each
+    /// key's start, end and creation, its start and its end written by the CSMS.
     /// </summary>
     /// <remarks>
     /// <para>
     /// The keys are the node's certificate store's - the server keys of the listener "ocpp", the
-    /// station port - and nothing else's: every read asks the store, so that a next key made or a
-    /// switch done on the command line, the page or the JSON API is what the CSMS reads next, and the
-    /// CSMS's switch is the store's own <c>TrySwitchToNextKey</c>, the path of "serverKeys switch" and
-    /// of /v1/certificates/serverKeys/ocpp/switch. The Device Model holds no value of its own.
+    /// station port - and nothing else's: every read asks the store, so that a key made, or a start or
+    /// an end written, on the command line, the page or the JSON API is what the CSMS reads next, and
+    /// the CSMS's write is the store's own <c>TrySetServerKeyWindow</c>, the path of
+    /// "serverKeys window" and of PATCH /v1/certificates/serverKeys/ocpp/{key}. The Device Model holds
+    /// no value of its own.
     /// </para>
     /// <para>
-    /// A switch takes effect at the next TLS handshake: the station port chooses what it presents per
-    /// connection, so nothing is closed or restarted, and a station connected with the key before stays
-    /// connected.
+    /// A handshake presents the newest key that is already valid. Nothing is switched: a key whose start
+    /// comes is presented from then on by itself, and a start or an end written takes effect at the next
+    /// TLS handshake - nothing is closed or restarted, and a station connected with the key before stays
+    /// connected. ActiveKeyPin, the key presented now, is read-only.
     /// </para>
     /// <para>
-    /// Every switch, whoever asked for it, is told to the CSMS as the security event
-    /// ReconfigurationOfSecurityParameters with both key pins: the CSMS is the one that hands the stations
-    /// their pins, and has to hear of a switch it did not ask for most of all.
+    /// Every change of the key presented that somebody made - a key made, a start or an end written -
+    /// is told to the CSMS as the security event ReconfigurationOfSecurityParameters with both key pins:
+    /// the CSMS is the one that hands the stations their pins, and has to hear of a change it did not
+    /// ask for most of all.
     /// </para>
     /// <para>
     /// Only the CSMS writes: a SetVariables addressed to this controller that comes from a charging
     /// station connected to it is refused at the door, with everything else only the CSMS asks, see
     /// <see cref="CSMSOnlyActions"/>.
-    /// Whether the CSMS's signer may switch the key ("certificates:edit") is not checked yet, see
+    /// Whether the CSMS's signer may change the keys ("certificates:edit") is not checked here, see
     /// <see cref="TLSServerKeys"/>.
     /// </para>
     /// </remarks>
@@ -74,7 +72,7 @@ namespace cloud.charging.open.LocalController
         #region (private) AttachKeyPins(Node)
 
         /// <summary>
-        /// Give the node EVQICtrlr[TLSServer], read from and switched through the station port's key
+        /// Give the node EVQICtrlr[TLSServer], read from and written through the station port's key
         /// store.
         /// </summary>
         /// <remarks>
@@ -98,14 +96,16 @@ namespace cloud.charging.open.LocalController
         #region (protected override) ServerKeySwitched(Before, After)
 
         /// <summary>
-        /// Tell the CSMS that the station port presents another key now: the security event
-        /// ReconfigurationOfSecurityParameters, with the key pin before and the one now.
+        /// Tell the CSMS that the station port presents another key now, because somebody made a key or
+        /// wrote a start or an end: the security event ReconfigurationOfSecurityParameters, with the key
+        /// pin before and the one now.
         /// </summary>
         /// <remarks>
-        /// Queued by the node, and sent at once where the CSMS is connected. Not waited for: the switch
-        /// is done, and whoever asked for it - a command, a page, the CSMS's own SetVariables - is not
-        /// held up by a CSMS that is slow to answer. Where the CSMS cannot be reached the event waits in
-        /// the node's queue, and the log says what happened in any case.
+        /// Queued by the node, and sent at once where the CSMS is connected. Not waited for: the change
+        /// is done, and whoever made it - a command, a page, the CSMS's own SetVariables - is not held up
+        /// by a CSMS that is slow to answer. Where the CSMS cannot be reached the event waits in the
+        /// node's queue, and the log says what happened in any case. A key whose start comes by itself
+        /// raises nothing: the CSMS wrote or read that start.
         /// </remarks>
         protected override void ServerKeySwitched(KeyPin?  Before,
                                                   KeyPin   After)
@@ -120,7 +120,7 @@ namespace cloud.charging.open.LocalController
                     }
                     catch (Exception e)
                     {
-                        Log.Warning($"The switch of the server key to the key pin {After} could not be told to the CSMS: {e.Message}",
+                        Log.Warning($"The change of the server key presented to the key pin {After} could not be told to the CSMS: {e.Message}",
                                     "ocpp", "tls", "csms");
                     }
                 });
@@ -130,45 +130,49 @@ namespace cloud.charging.open.LocalController
         #endregion
 
 
-        #region (private class) TLSServerKeys
+        #region (internal class) TLSServerKeys
 
         /// <summary>
         /// EVQICtrlr[TLSServer] over the server keys of the station port, the listener "ocpp" of the
         /// node's certificate store.
         /// </summary>
         /// <remarks>
-        /// Internal for the tests, which hand the switch a key pin that stopped being the next key's
-        /// between EVQICtrlr's look and the switch: nothing over OCPP can stop the request there.
+        /// Internal for the tests, which hand it a key pin of another listener: nothing over OCPP
+        /// names a listener.
         /// </remarks>
         internal sealed class TLSServerKeys(LocalController Controller) : OCPPv2_1.IEVQICtrlrSource,
-                                                                          OCPPv2_1.ITLSServerKeySwitch
+                                                                          OCPPv2_1.ITLSServerKeyWindows
         {
 
             #region TLSServerVariables
 
             /// <summary>
-            /// All of them: ActiveKeyPin among them, which makes the switch writable.
+            /// Those without an instance (Key Pins Specification 0.2, 7.2) - NextKeyPin of version 0.1 no
+            /// more, and ActiveKeyPin read-only.
             /// </summary>
             public IEnumerable<String> TLSServerVariables
 
-                => [ "KeyPins", "NextKeyPin", "KeyCreated", "RawPublicKeys", "ActiveKeyPin" ];
+                => [ "KeyPins", "KeyCreated", "RawPublicKeys", "ActiveKeyPin" ];
 
             #endregion
 
             #region TLSServerValue(Variable)
 
             /// <summary>
-            /// What the store says now. The current key is the one presented at the next handshake, as
+            /// What the store says now. The key presented is the one presented at the next handshake, as
             /// "serverKeys" and the page show it - on a port that is not encrypted yet, the one presented
-            /// from the next start: the current server key of "ocpp", or where the port has none, the key
-            /// of whatever it presents - a certificate an authority issued for a key made here.
+            /// from the next start: the newest server key of "ocpp" that is valid, or where the port has
+            /// none, the key of whatever it presents - a certificate an authority issued for a key made
+            /// here.
             /// </summary>
             public String? TLSServerValue(String Variable)
             {
 
-                // Read as one pair: a switch in between would otherwise show the
-                // key before it without the next one, or the new key twice.
-                var serverKey   = Controller.Certificates.GetCurrentAndNextKey(OCPPServingNode.StationListener, out var next);
+                // Read as one list: the key presented first, then every key
+                // that has not ended, so that a change in between cannot show
+                // the one without the other.
+                var pinned      = Controller.Certificates.PinnedServerKeys(OCPPServingNode.StationListener);
+                var serverKey   = pinned.FirstOrDefault();
                 var presented   = serverKey is null && Controller.StationCertificate is ListenerCertificate port
                                       ? port.Entry
                                       : null;
@@ -178,12 +182,11 @@ namespace cloud.charging.open.LocalController
 
                 return Variable switch {
 
-                           // The current key first (paper, 7.4).
-                           "KeyPins"        => String.Join(",", new[] { current, next?.KeyPin }.
-                                                                    OfType<KeyPin>().
-                                                                    Select(keyPin => keyPin.ToHex())),
+                           // The one presented now first (Key Pins Specification, 7.2).
+                           "KeyPins"        => serverKey is not null
+                                                   ? String.Join(",", pinned.Select(key => key.KeyPin.ToHex()))
+                                                   : current?.ToHex() ?? "",
 
-                           "NextKeyPin"     => next?.KeyPin.ToHex() ?? "",
                            "KeyCreated"     => createdAt?.ToISO8601(),
                            "ActiveKeyPin"   => current?.ToHex(),
 
@@ -198,62 +201,115 @@ namespace cloud.charging.open.LocalController
 
             #endregion
 
-            #region SwitchToNextKeyAsync(NextKeyPin, Request, CancellationToken)
+
+            #region TLSServerKeys
 
             /// <summary>
-            /// Switch the station port to its announced next key, where that is still the key with the
-            /// given pin - through the store, as "serverKeys switch" and the page do.
+            /// The key pins of every server key of the station port, ended ones among them.
             /// </summary>
-            public Task<OCPPv2_1.StatusInfo?> SwitchToNextKeyAsync(KeyPin                              NextKeyPin,
-                                                                   OCPPv2_1.CSMS.SetVariablesRequest?  Request,
-                                                                   CancellationToken                   CancellationToken)
+            /// <remarks>
+            /// Explicit: a member may not have the name of the class.
+            /// </remarks>
+            IEnumerable<KeyPin> OCPPv2_1.ITLSServerKeyWindows.TLSServerKeys
+
+                => Controller.Certificates.ServerKeys(OCPPServingNode.StationListener).Select(key => key.KeyPin);
+
+            #endregion
+
+            #region TLSServerKeyValue(KeyPin, Variable)
+
+            /// <summary>
+            /// KeyValidFrom, KeyValidUntil or KeyCreated of one server key of the station port, in RFC 3339;
+            /// "" for a start or an end it does not have; null for a key pin that is no key of the port.
+            /// </summary>
+            public String? TLSServerKeyValue(KeyPin  KeyPin,
+                                             String  Variable)
+            {
+
+                var key = KeyOfThePort(KeyPin);
+
+                if (key is null)
+                    return null;
+
+                return Variable switch {
+                           "KeyValidFrom"   => key.ValidFrom?. ToISO8601() ?? "",
+                           "KeyValidUntil"  => key.ValidUntil?.ToISO8601() ?? "",
+                           "KeyCreated"     => key.CreatedAt.  ToISO8601(),
+                           _                => null
+                       };
+
+            }
+
+            #endregion
+
+            #region SetKeyWindowAsync(KeyPin, Variable, Value, Request, CancellationToken)
+
+            /// <summary>
+            /// Write the start or the end of one server key of the station port - through the store, as
+            /// "serverKeys window" and the page do.
+            /// </summary>
+            public Task<OCPPv2_1.StatusInfo?> SetKeyWindowAsync(KeyPin                              KeyPin,
+                                                                String                              Variable,
+                                                                DateTimeOffset?                     Value,
+                                                                OCPPv2_1.CSMS.SetVariablesRequest?  Request,
+                                                                CancellationToken                   CancellationToken)
             {
 
                 // Who, as the page and the command line say it: whom the request
                 // says it comes from, over the line up to the CSMS.
-                var who = Request is not null
-                              ? $"'{Controller.NameOfTheLine(Request.NetworkPath.Source)}'"
-                              : "The CSMS";
+                var who    = Request is not null
+                                 ? $"'{Controller.NameOfTheLine(Request.NetworkPath.Source)}'"
+                                 : "The CSMS";
+
+                var where  = $"'EVQICtrlr[TLSServer].{Variable}[{KeyPin.ToHex()}]'";
 
                 if (RefusalOfTheRight(Request) is OCPPv2_1.StatusInfo refusal)
                     return Task.FromResult<OCPPv2_1.StatusInfo?>(refusal);
 
-                if (Controller.StationCertificate is null)
+                var isStart = String.Equals(Variable, "KeyValidFrom",  StringComparison.OrdinalIgnoreCase);
+                var isEnd   = String.Equals(Variable, "KeyValidUntil", StringComparison.OrdinalIgnoreCase);
+
+                if (!isStart && !isEnd)
                     return Task.FromResult<OCPPv2_1.StatusInfo?>(
-                               new OCPPv2_1.StatusInfo("InternalError", "This local controller has no station port, and no key to switch.")
+                               new OCPPv2_1.StatusInfo("UnknownVariable", $"{where} cannot be written: only KeyValidFrom and KeyValidUntil can.")
                            );
 
-                var store = Controller.Certificates;
+                // Only a key of the station port: the store knows the keys of
+                // every listener, and nothing over OCPP names another one.
+                if (KeyOfThePort(KeyPin) is null)
+                    return Task.FromResult<OCPPv2_1.StatusInfo?>(
+                               new OCPPv2_1.StatusInfo("UnknownVariable", $"{where}: the station port has no server key with that key pin.")
+                           );
 
-                // Compared with the next key under the store's own lock: a switch
-                // made meanwhile, and a new next key after it, cannot turn this
-                // into a switch to a key the CSMS never handed out.
-                if (store.TrySwitchToNextKey(OCPPServingNode.StationListener, NextKeyPin, out var switched, out var error, out var notSaved))
+                if (Controller.Certificates.TrySetServerKeyWindow(KeyPin,
+                                                                  SetValidFrom:   isStart,
+                                                                  ValidFrom:      isStart ? Value : null,
+                                                                  SetValidUntil:  isEnd,
+                                                                  ValidUntil:     isEnd   ? Value : null,
+                                                                  out var key,
+                                                                  out var refusalOfTheStore,
+                                                                  out var error))
                 {
 
-                    Controller.Log.Notice($"{who} switched the charging station server to the server key '{switched.Id}' over OCPP, " +
-                                          $"writing its key pin {NextKeyPin} into EVQICtrlr[TLSServer].ActiveKeyPin.",
+                    Controller.Log.Notice($"{who} wrote {where} over OCPP: the server key '{key.Id}' of the charging station server is valid {CertificateStore.WindowText(key)} now.",
                                           "ocpp", "tls", "csms");
 
                     return Task.FromResult<OCPPv2_1.StatusInfo?>(null);
 
                 }
 
-                var current = store.GetCurrentAndNextKey(OCPPServingNode.StationListener, out var next);
-
-                // Switched meanwhile, on the command line, on the page or by a
-                // request before this one: what was asked for is what is there.
-                if (current?.KeyPin == NextKeyPin)
-                    return Task.FromResult<OCPPv2_1.StatusInfo?>(null);
-
-                Controller.Log.Warning($"{who} asked over OCPP to switch the charging station server to the key pin {NextKeyPin}; nothing was switched: {error}",
+                Controller.Log.Warning($"{who} asked over OCPP to write {where}; nothing was written: {error}",
                                        "ocpp", "tls", "csms");
 
                 return Task.FromResult<OCPPv2_1.StatusInfo?>(
                            new OCPPv2_1.StatusInfo(
-                               notSaved ? "InternalError" : "InvalidValue",
-                               $"'EVQICtrlr[TLSServer].ActiveKeyPin': nothing was switched: {error} " +
-                               $"The current key pin is {current?.KeyPin.ToString() ?? "none"}, the announced next one {next?.KeyPin.ToString() ?? "none"}."
+                               refusalOfTheStore switch {
+                                   ServerKeyRefusal.UnknownKey    => "UnknownVariable",
+                                   ServerKeyRefusal.NoValidKey    => "NoValidKey",
+                                   ServerKeyRefusal.InvalidValue  => "InvalidValue",
+                                   _                              => "InternalError"
+                               },
+                               $"{where}: nothing was written: {error}"
                            )
                        );
 
@@ -261,27 +317,38 @@ namespace cloud.charging.open.LocalController
 
             #endregion
 
+            #region (private) KeyOfThePort(KeyPin)
+
+            /// <summary>
+            /// The server key of the station port with the given key pin, or null.
+            /// </summary>
+            private ServerKey? KeyOfThePort(KeyPin KeyPin)
+
+                => Controller.Certificates.ServerKeys(OCPPServingNode.StationListener).FirstOrDefault(key => key.KeyPin == KeyPin);
+
+            #endregion
+
             #region (private static) RefusalOfTheRight(Request)
 
             /// <summary>
-            /// Why the sender of the given request may not switch the server key - or null, where it may.
+            /// Why the sender of the given request may not change the server keys - or null, where it may.
             /// </summary>
             /// <remarks>
             /// <para>
-            /// Where the right to switch is to be checked, before the store is touched: a switch changes
-            /// whom every station of the site trusts, a trust decision like a change of the certificate
-            /// store, and is meant to need the right "certificates:edit" of the request's signer
-            /// (white paper "Signed OCPP Messages and Signer Roles", Q12, phase 3 - messages to the local
-            /// controller itself). Refused then with "NotAuthorized", as a request without that right.
+            /// Where the right to change them is to be checked, before the store is touched: a start or an
+            /// end changes whom every station of the site trusts, a trust decision like a change of the
+            /// certificate store, and is meant to need the right "certificates:edit" of the request's
+            /// signer (white paper "Signed OCPP Messages and Signer Roles", Q12, phase 3 - messages to the
+            /// local controller itself). Refused then with "NotAuthorized", as a request without that right.
             /// </para>
             /// <para>
             /// Checked before it gets here: the node's signature policy decides each entry of a
             /// SetVariables by the resource of its component, and EVQICtrlr is "certificates"
             /// (LocalController.SignaturePolicy.cs) - in the mode "Enforce" an entry whose signers may not
-            /// "certificates:edit" is refused with "NotAuthorized" and never reaches the switch. In the
-            /// mode "Off", the default, every SetVariables that reaches this node over its line up to the
-            /// CSMS may switch - one from a station connected to it never gets here, see CSMSOnlyActions -
-            /// and only to the announced next key, which EVQICtrlr and the store both hold it to.
+            /// "certificates:edit" is refused with "NotAuthorized" and never gets here. In the mode "Off",
+            /// the default, every SetVariables that reaches this node over its line up to the CSMS may
+            /// write - one from a station connected to it never gets here, see CSMSOnlyActions - and only
+            /// a window that leaves the port a key valid now, which the store holds it to.
             /// </para>
             /// </remarks>
             private static OCPPv2_1.StatusInfo? RefusalOfTheRight(OCPPv2_1.CSMS.SetVariablesRequest? Request)

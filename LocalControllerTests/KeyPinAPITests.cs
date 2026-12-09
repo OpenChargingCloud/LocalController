@@ -41,47 +41,70 @@ namespace cloud.charging.open.LocalController.Tests
     public class KeyPinAPITests : ALocalControllerTests
     {
 
-        #region TheAPI_MakesTheServerKey_AndShowsItsPins()
+        #region TheAPI_MakesServerKeys_AndWritesTheirWindows()
 
+        /// <summary>
+        /// The station port's server keys over the node's JSON API (Key Pins
+        /// Specification 0.2, 9): one made and presented, a second made with a
+        /// start ahead beside it - not refused, not presented - and presented
+        /// once its start is written to a moment that has come. An end not
+        /// after the start is 400, a key that is none of the port's 404.
+        /// </summary>
         [Test]
-        public async Task TheAPI_MakesTheServerKey_AndShowsItsPins()
+        public async Task TheAPI_MakesServerKeys_AndWritesTheirWindows()
         {
 
             using var http = await SignedIn();
 
             // The station port's server keys are the node's: the listener
             // "ocpp" of its certificate store.
-            var root      = "/api/v1/certificates/serverKeys/ocpp";
+            var root       = "/api/v1/certificates/serverKeys/ocpp";
+            var ahead      = DateTimeOffset.UtcNow.AddDays(1);
 
-            var made      = await http.PostAsync(root, JSONBody());
-            var madeJSON  = JObject.Parse(await made.Content.ReadAsStringAsync());
+            var made       = await http.PostAsync(root, JSONBody());
+            var madeJSON   = JObject.Parse(await made.Content.ReadAsStringAsync());
 
             Assert.That(made.StatusCode, Is.EqualTo(HttpStatusCode.Created), madeJSON.ToString());
 
-            var second    = await http.PostAsync(root, JSONBody());
-            var next      = await http.PostAsync(root, JSONBody(new JProperty("asNext", true)));
-            var nextJSON  = JObject.Parse(await next.Content.ReadAsStringAsync());
+            var firstPin   = madeJSON["key"]!.Value<String>("keyPin")!;
 
-            var before    = await GetJSON(http, root);
+            var second     = await http.PostAsync(root, JSONBody(new JProperty("validFrom", ahead.ToString("o"))));
+            var secondJSON = JObject.Parse(await second.Content.ReadAsStringAsync());
+            var secondPin  = secondJSON["key"]?.Value<String>("keyPin") ?? "";
 
-            var switched  = await http.PostAsync($"{root}/switch", JSONBody(new JProperty("ifNextKeyPinIs", nextJSON["key"]!.Value<String>("keyPin"))));
-            var after     = JObject.Parse(await switched.Content.ReadAsStringAsync());
+            var before     = await GetJSON(http, root);
+
+            var backwards  = await http.PatchAsync($"{root}/{secondPin}", JSONBody(new JProperty("validUntil", ahead.AddHours(-1).ToString("o"))));
+            var unknown    = await http.PatchAsync($"{root}/{new String('0', 64)}", JSONBody(new JProperty("validFrom", ahead.ToString("o"))));
+
+            // After the start of the first key, to the second, and passed.
+            var first      = Controller.Certificates.ServerKeys(StationPortCertificates.Listener).Single(key => key.KeyPin.ToHex() == firstPin);
+            var come       = DateTimeOffset.FromUnixTimeSeconds(first.CreatedAt.ToUnixTimeSeconds() + 1);
+
+            while (DateTimeOffset.UtcNow <= come)
+                await Task.Delay(50);
+
+            var started    = await http.PatchAsync($"{root}/{secondPin}", JSONBody(new JProperty("validFrom", come.ToString("o"))));
+            var after      = JObject.Parse(await started.Content.ReadAsStringAsync());
 
             Assert.Multiple(() => {
 
-                Assert.That(madeJSON["key"]!.Value<String>("keyPin"),                       Does.Match("^[0-9a-f]{64}$"));
+                Assert.That(firstPin,                                                       Does.Match("^[0-9a-f]{64}$"));
+                Assert.That(second.StatusCode,                                              Is.EqualTo(HttpStatusCode.Created), secondJSON.ToString());
                 Assert.That(Controller.Certificates.ServerKeys(StationPortCertificates.Listener).Select(key => key.KeyPin.ToHex()),
-                                                                                            Does.Contain(madeJSON["key"]!.Value<String>("keyPin")));
+                                                                                            Is.EquivalentTo(new[] { firstPin, secondPin }));
 
-                Assert.That(second.StatusCode,                                              Is.EqualTo(HttpStatusCode.BadRequest), "a second server key took the place of the first");
-                Assert.That(next.StatusCode,                                                Is.EqualTo(HttpStatusCode.Created));
+                Assert.That(before.Value<String>("presented"),                              Is.EqualTo(firstPin), "a key with a start ahead is presented");
+                Assert.That(before["keyPins"]!.Values<String>(),                            Is.EqualTo(new[] { firstPin, secondPin }));
+                Assert.That(before["keys"]!.OfType<JObject>().Single(key => key.Value<String>("keyPin") == secondPin).Value<String>("state"),
+                                                                                            Is.EqualTo("ahead"));
 
-                Assert.That(before.Value<String>("current"),                                Is.EqualTo(madeJSON["key"]!.Value<String>("keyPin")));
-                Assert.That(before.Value<String>("next"),                                   Is.EqualTo(nextJSON["key"]!.Value<String>("keyPin")));
+                Assert.That(backwards.StatusCode,                                           Is.EqualTo(HttpStatusCode.BadRequest), "an end before the start was written");
+                Assert.That(unknown.  StatusCode,                                           Is.EqualTo(HttpStatusCode.NotFound));
 
-                Assert.That(switched.StatusCode,                                            Is.EqualTo(HttpStatusCode.OK));
-                Assert.That(after["serverKeys"]!.Value<String>("current"),                  Is.EqualTo(nextJSON["key"]!.Value<String>("keyPin")));
-                Assert.That(after["serverKeys"]!["next"]?.Type,                             Is.EqualTo(JTokenType.Null));
+                Assert.That(started.StatusCode,                                             Is.EqualTo(HttpStatusCode.OK), after.ToString());
+                Assert.That(after["serverKeys"]!.Value<String>("presented"),                Is.EqualTo(secondPin), "the key whose start came is not presented");
+                Assert.That(after["serverKeys"]!["keyPins"]!.Values<String>(),              Is.EqualTo(new[] { secondPin, firstPin }), "the key before is not pinned any more, though nothing ended it");
 
             });
 

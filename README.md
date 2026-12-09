@@ -102,7 +102,7 @@ the routes below `/api/v1/configuration/ocpp-server` and the three pages that
 look after them are WWCP_OCPP_Node's `OCPPServingNode`, which a gateway has
 too. What is the controller's own is what it does with them: whether a CSMS
 may connect to it at all (only while it reports to one), the CSMS it tells of a
-switch of the port's key, and the stations it counts on its State page.
+change of the key the port presents, and the stations it counts on its State page.
 
 What the `csms` section of the configuration file says is what a connection
 does not: whether the controller reports to a CSMS at all (`enabled`), the
@@ -767,14 +767,20 @@ that a key need not be carried to the controller - and what the charging
 station port presents, told the listener `ocpp`: a certificate an authority
 issued for a key made on the **New key** tab, or a **server key** the stations
 pin, shown in a self-signed carrier certificate where no certificate issued for
-it is valid. Its card there - and `serverKeys` on the command line, and
-`/api/v1/certificates/serverKeys/ocpp` - shows the key pin of the current key
-and of the announced next one, makes either, and switches to the next one,
-naming the pin it expects; a key never takes the place of what is shown by
-itself, the current key's carrier is not deleted, switched off or told another
-listener, and where nothing is valid the port goes on presenting what it
-presented last. The CSMS reads the pins and switches through
-`EVQICtrlr[TLSServer]`, and is told of every switch. Each page has
+it is valid. The port holds two, three or more server keys, each with an
+optional start and end, and presents the newest one that is already valid
+(Key Pins Specification 0.2, section 9): a key whose start comes is presented
+from then on by itself, and nothing is switched, ended or taken out because
+another key was made. Its card there - and `serverKeys` on the command line, and
+`/api/v1/certificates/serverKeys/ocpp` - shows every key with its state, start
+and end, and the key pins the stations are to have, makes a key with a start
+and an end or none, and writes a key's start and end; the carrier of the key
+presented is not deleted, switched off or told another listener, and where no
+key is valid the port presents the one whose end passed last, with an error in
+the log each hour. The CSMS reads the pins and writes each key's start and end
+through `EVQICtrlr[TLSServer]` - `KeyValidFrom` and `KeyValidUntil` with the
+key pin as their instance; `ActiveKeyPin` is read-only - and is told of every
+change of the key presented that somebody made. Each page has
 three tabs: by usage, every certificate once, and the upload, where
 certificates are pasted or files dropped and every one of them is kept as
 every kind ticked.

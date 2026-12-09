@@ -342,16 +342,17 @@ namespace cloud.charging.open.LocalController.Tests
         #endregion
 
 
-        #region ServerKeys_AreMadeShownAndSwitched_AtTheConsole()
+        #region ServerKeys_AreMadeShownAndGivenWindows_AtTheConsole()
 
         /// <summary>
-        /// The server key the stations pin, at the console: none to begin with,
-        /// then made and shown with its pin, a next one announced beside it,
-        /// and switched to - and a second server key in the place of the first
-        /// refused.
+        /// The server keys the stations pin, at the console (Key Pins
+        /// Specification 0.2, 9): none to begin with, then one made and shown
+        /// with its pin, a second one made with a start ahead beside it and not
+        /// presented, and presented once its start is written to now - nothing
+        /// switched. An end not after the start is refused.
         /// </summary>
         [Test]
-        public async Task ServerKeys_AreMadeShownAndSwitched_AtTheConsole()
+        public async Task ServerKeys_AreMadeShownAndGivenWindows_AtTheConsole()
         {
 
             var lc        = AController();
@@ -359,30 +360,35 @@ namespace cloud.charging.open.LocalController.Tests
 
             var none      = await cli.Execute("serverKeys");
             var made      = await cli.Execute("serverKeys create");
-            var current   = lc.Certificates.GetCurrentAndNextKey(StationPortCertificates.Listener, out _)!;
+            var current   = lc.Certificates.PresentedServerKey(StationPortCertificates.Listener)!;
             var listed    = await cli.Execute("serverKeys list");
-            var again     = await cli.Execute("serverKeys create");
-            var announced = await cli.Execute("serverKeys next");
-            var next      = StationPortCertificates.NextKeyOf(lc)!;
+            var ahead     = await cli.Execute("serverKeys create from 2099-01-01T00:00Z");
+            var later     = lc.Certificates.ServerKeys(StationPortCertificates.Listener).Single(key => key.Id != current.Id);
             var both      = await cli.Execute("serverKeys");
-            var switched  = await cli.Execute("serverKeys switch");
+            var backwards = await cli.Execute($"serverKeys window {later.Id} until 2098-01-01T00:00Z");
+            var started   = await cli.Execute($"serverKeys window {later.Id} from now");
+            var after     = await cli.Execute("serverKeys");
             var unknown   = await cli.Execute("serverKeys rotate");
 
             Assert.Multiple(() => {
 
                 Assert.That(none.First(),       Does.StartWith("No key is presented to the charging stations."));
-                Assert.That(made.First(),       Is.EqualTo($"key pin       {current.KeyPin}  {current.Id}"));
-                Assert.That(listed.First(),     Does.StartWith($"key pin       {current.KeyPin}  {current.Id}").And.EndWith("in its carrier certificate"));
-                Assert.That(again.Single(),     Does.StartWith("No key was made: ").And.Contain("Announce the new key as the next one"));
-                Assert.That(announced.First(),  Is.EqualTo($"next key pin  {next.KeyPin}  {next.Id}"));
-                Assert.That(both,               Has.Some.StartWith($"key pin       {current.KeyPin}"));
-                Assert.That(both,               Has.Some.StartWith($"next key pin  {next.KeyPin}"));
-                Assert.That(switched.First(),   Does.Contain($"'{next.Id}'").And.Contain($"{next.KeyPin}"));
-                Assert.That(lc.Certificates.GetCurrentAndNextKey(StationPortCertificates.Listener, out _)?.Id, Is.EqualTo(next.Id));
+                Assert.That(made.First(),       Is.EqualTo($"key pin       {current.KeyPin}  {current.Id}, from when it was made, no end"));
+                Assert.That(listed.First(),     Does.StartWith($"key pin       {current.KeyPin}  {current.Id}, presented").And.EndWith("in its carrier certificate"));
+                Assert.That(ahead.First(),      Does.StartWith($"key pin       {later.KeyPin}  {later.Id}, from "));
+                Assert.That(later.ValidFrom,    Is.EqualTo(new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)));
+                Assert.That(both.First(),       Does.StartWith($"key pin       {current.KeyPin}  {current.Id}, presented"), "a key with a start ahead is presented");
+                Assert.That(both,               Has.Some.EqualTo($"key pins for the charging stations: {current.Id}, {later.Id}"));
+                Assert.That(both,               Has.Some.StartWith($"  {later.Id}  ahead "));
+                Assert.That(backwards.Single(), Does.StartWith("Nothing was changed: "));
+                Assert.That(started.First(),    Does.StartWith($"{later.Id}  from "));
+                Assert.That(after.First(),      Does.StartWith($"key pin       {later.KeyPin}  {later.Id}, presented"), "the key whose start was written to now is not presented");
+                Assert.That(after,              Has.Some.StartWith($"  {current.Id}  valid "), "the key before was switched off: it is valid still");
+                Assert.That(lc.Certificates.PresentedServerKey(StationPortCertificates.Listener)?.Id, Is.EqualTo(later.Id));
                 Assert.That(unknown.Single(),   Does.StartWith("Usage: serverKeys "));
 
                 lock (said)
-                    Assert.That(said,           Has.Some.EqualTo($"Somebody at the command line had this local controller generate the server key '{current.Id}' with the key pin {current.KeyPin}."));
+                    Assert.That(said,           Has.Some.EqualTo($"Somebody at the command line had this local controller generate the server key '{current.Id}' with the key pin {current.KeyPin}, valid from when it was made, no end."));
 
             });
 

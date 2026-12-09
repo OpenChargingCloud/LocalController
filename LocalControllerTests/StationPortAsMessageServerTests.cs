@@ -144,7 +144,7 @@ namespace cloud.charging.open.LocalController.Tests
         public void UnencryptedByChoice_IsSaid()
         {
 
-            Assert.That(Controller.Certificates.TryCreateServerKey(StationPortCertificates.Listener, null, AsNext: false, out _, out var keyError), Is.True, keyError);
+            Assert.That(Controller.Certificates.TryCreateServerKey(StationPortCertificates.Listener, null, null, null, out _, out var keyError), Is.True, keyError);
             Assert.That(Controller.OCPPServerHasCertificate, Is.True, "The controller has nothing to present.");
 
             var since = DateTimeOffset.UtcNow;

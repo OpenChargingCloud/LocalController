@@ -37,9 +37,11 @@ namespace cloud.charging.open.LocalController.Tests
 {
 
     /// <summary>
-    /// HTTP/3 of the station port shows the server key the port has switched
-    /// to: QUIC asks for the certificate at every new connection, as TCP does
-    /// at every handshake, and is not started again for a switch - seen here
+    /// HTTP/3 of the station port shows the server key the port presents now:
+    /// QUIC asks for the certificate at every new connection, as TCP does at
+    /// every handshake, and is not started again when another key is
+    /// presented - a start written that has come (Key Pins Specification 0.2,
+    /// 9) - seen here
     /// by a client that is not Hermod's, the HTTP/3 of .NET itself, which says
     /// what it was shown.
     /// </summary>
@@ -64,7 +66,8 @@ namespace cloud.charging.open.LocalController.Tests
 
         /// <summary>
         /// A controller whose station port is encrypted by a server key, with
-        /// the next one announced, and takes WebSockets over HTTP/3 as well.
+        /// a second one whose start lies a day ahead, and takes WebSockets over
+        /// HTTP/3 as well.
         /// </summary>
         [SetUp]
         public async Task StartAControllerWithTwoKeysOverHTTP3()
@@ -86,7 +89,11 @@ namespace cloud.charging.open.LocalController.Tests
                              var keys    = StationPortCertificates.StoreIn(directory);
 
                              currentPin  = StationPortCertificates.AServerKey(keys).KeyPin;
-                             nextPin     = StationPortCertificates.AServerKey(keys, AsNext: true).KeyPin;
+
+                             Assert.That(keys.TryCreateServerKey(StationPortCertificates.Listener, null, DateTimeOffset.UtcNow.AddDays(1), null, out var next, out var nextError),
+                                         Is.True, nextError);
+
+                             nextPin     = next!.KeyPin;
 
                              var made    = TestControllers.New(
                                                directory,
@@ -231,15 +238,16 @@ namespace cloud.charging.open.LocalController.Tests
         #endregion
 
 
-        #region ASwitch_IsShownOverHTTP3_ToAClientOfDotNet()
+        #region AKeyWhoseStartIsWritten_IsShownOverHTTP3_ToAClientOfDotNet()
 
         /// <summary>
-        /// After a switch to the next server key a new connection over HTTP/3
-        /// is shown the new key, on the same UDP port, without HTTP/3 being
-        /// started again - which is what a station that pins it checks.
+        /// Once the second key's start is written to a moment that has come, a
+        /// new connection over HTTP/3 is shown that key, the newest one valid,
+        /// on the same UDP port, without HTTP/3 being started again - which is
+        /// what a station that pins it checks.
         /// </summary>
         [Test]
-        public async Task ASwitch_IsShownOverHTTP3_ToAClientOfDotNet()
+        public async Task AKeyWhoseStartIsWritten_IsShownOverHTTP3_ToAClientOfDotNet()
         {
 
             if (!(OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()) || !QuicConnection.IsSupported)
@@ -252,7 +260,14 @@ namespace cloud.charging.open.LocalController.Tests
 
             Assert.That(await ShownOverHTTP3(), Is.EqualTo(currentPin), "what HTTP/3 shows before the switch");
 
-            Assert.That(controller.Certificates.TrySwitchToNextKey(StationPortCertificates.Listener, null, out _, out var error), Is.True, error);
+            // After the start of the key presented, to the second, and passed.
+            var current  = controller.Certificates.ServerKeys(StationPortCertificates.Listener).Single(key => key.KeyPin == currentPin);
+            var come     = DateTimeOffset.FromUnixTimeSeconds(current.CreatedAt.ToUnixTimeSeconds() + 1);
+
+            while (DateTimeOffset.UtcNow <= come)
+                await Task.Delay(50);
+
+            Assert.That(controller.Certificates.TrySetServerKeyWindow(nextPin, true, come, false, null, out _, out _, out var error), Is.True, error);
 
             var shown = await ShownOverHTTP3();
 

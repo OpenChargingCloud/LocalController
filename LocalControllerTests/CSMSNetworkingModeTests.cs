@@ -36,6 +36,7 @@ using cloud.charging.open.protocols.WWCP.Node.TestKit;
 using cloud.charging.open.LocalController.OCPP;
 using cloud.charging.open.protocols.OCPP.Node.Serving;
 using cloud.charging.open.protocols.WWCP.Node.Logins;
+using cloud.charging.open.protocols.WWCP.Node.Certificates;
 
 #endregion
 
@@ -52,7 +53,7 @@ namespace cloud.charging.open.LocalController.Tests
     /// <remarks>
     /// <para>
     /// Each test runs in both modes: the controller says which in the header X-OCPP-NetworkingMode of its
-    /// connection, answers the requests addressed to itself - EVQICtrlr[TLSServer], read and switched as in
+    /// connection, answers the requests addressed to itself - EVQICtrlr[TLSServer], read and written as in
     /// KeyPinsOverOCPPTests - forwards those for a station behind it by their destination, and sends a
     /// station's requests up, in either mode.
     /// </para>
@@ -289,6 +290,7 @@ namespace cloud.charging.open.LocalController.Tests
 
         private KeyPin           currentPin  = default!;
         private KeyPin           nextPin     = default!;
+        private DateTimeOffset   nextStart;
 
         private ECDsa            cs001Key    = default!;
         private ECDsa            cs002Key    = default!;
@@ -321,12 +323,18 @@ namespace cloud.charging.open.LocalController.Tests
             cs001Key  = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             cs002Key  = ECDsa.Create(ECCurve.NamedCurves.nistP256);
 
-            // The current and the announced next server key of the station
-            // port, in the node's store before the controller is built.
+            // The server key of the station port valid from when it was made,
+            // and one whose start lies a day ahead, in the node's store before
+            // the controller is built - the start to the second, as the CSMS
+            // reads and writes it.
             var keys    = StationPortCertificates.StoreIn(directory);
 
             currentPin  = StationPortCertificates.AServerKey(keys).KeyPin;
-            nextPin     = StationPortCertificates.AServerKey(keys, AsNext: true).KeyPin;
+            nextStart   = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddDays(1).ToUnixTimeSeconds());
+
+            Assert.That(keys.TryCreateServerKey(StationPortCertificates.Listener, null, nextStart, null, out var next, out var nextError), Is.True, nextError);
+
+            nextPin     = next!.KeyPin;
 
             var csmsPort  = TestPorts.Free();
 
@@ -518,17 +526,40 @@ namespace cloud.charging.open.LocalController.Tests
         private static JObject EVQICtrlrTLSServer
             => new (new JProperty("name", "EVQICtrlr"), new JProperty("instance", "TLSServer"));
 
-        private static JObject ActiveKeyPinPayload(String Value)
+        /// <summary>
+        /// The payload of a SetVariables of EVQICtrlr[TLSServer].KeyValidFrom of the key with the given
+        /// pin to the given moment (Key Pins Specification 0.2, 7.2).
+        /// </summary>
+        private static JObject KeyValidFromPayload(KeyPin          Pin,
+                                                   DateTimeOffset  Value)
 
             => new (
                    new JProperty("setVariableData", new JArray(
                        new JObject(
-                           new JProperty("attributeValue",  Value),
+                           new JProperty("attributeValue",  Value.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ")),
                            new JProperty("component",       EVQICtrlrTLSServer),
-                           new JProperty("variable",        new JObject(new JProperty("name", "ActiveKeyPin")))
+                           new JProperty("variable",        new JObject(new JProperty("name",     "KeyValidFrom"),
+                                                                        new JProperty("instance", Pin.ToHex())))
                        )
                    ))
                );
+
+        /// <summary>
+        /// A moment that has passed, and is after the start of the key presented now - to the second: a
+        /// start written there makes a key the newest one valid.
+        /// </summary>
+        private async Task<DateTimeOffset> AMomentThatHasCome()
+        {
+
+            var current = controller.Certificates.ServerKeys(StationPortCertificates.Listener).Single(key => key.KeyPin == currentPin);
+            var moment  = DateTimeOffset.FromUnixTimeSeconds(current.CreatedAt.ToUnixTimeSeconds() + 1);
+
+            while (DateTimeOffset.UtcNow <= moment)
+                await Task.Delay(50);
+
+            return moment;
+
+        }
 
         /// <summary>
         /// The result of the only entry of a SetVariables answer: status and additional info.
@@ -608,15 +639,15 @@ namespace cloud.charging.open.LocalController.Tests
         #region TheControllersOwnRequests_GoUpInTheFrameOfTheMode()
 
         /// <summary>
-        /// What the controller sends of its own - the security event of a key switched on its command line
-        /// - goes up in the frame of the line's mode: in the overlay network naming the CSMS as where it
+        /// What the controller sends of its own - the security event of a start written on its command
+        /// line, which changes the key presented - goes up in the frame of the line's mode: in the overlay network naming the CSMS as where it
         /// goes and the controller as where it comes from, in standard mode naming neither.
         /// </summary>
         [Test]
         public async Task TheControllersOwnRequests_GoUpInTheFrameOfTheMode()
         {
 
-            Assert.That(controller.Certificates.TrySwitchToNextKey(StationPortCertificates.Listener, null, out _, out var error), Is.True, error);
+            Assert.That(controller.Certificates.TrySetServerKeyWindow(nextPin, true, await AMomentThatHasCome(), false, null, out _, out _, out var error), Is.True, error);
 
             var told = await csms.SentRequest("SecurityEventNotification",
                                               payload => payload["type"]?.Value<String>() == "ReconfigurationOfSecurityParameters",
@@ -730,7 +761,8 @@ namespace cloud.charging.open.LocalController.Tests
 
         /// <summary>
         /// GetVariables of EVQICtrlr[TLSServer] addressed to the controller - in the overlay network by its
-        /// identity - is the controller's: answered by it, with both key pins, in the frame of the mode.
+        /// identity - is the controller's: answered by it, with both key pins and the start of the one
+        /// ahead, in the frame of the mode.
         /// </summary>
         [Test]
         public async Task ARequestForTheController_IsAnsweredByIt()
@@ -740,9 +772,12 @@ namespace cloud.charging.open.LocalController.Tests
                                    "GetVariables",
                                    new JObject(
                                        new JProperty("getVariableData", new JArray(
-                                           new[] { "KeyPins", "NextKeyPin", "ActiveKeyPin" }.Select(variable => new JObject(
+                                           new[] { "KeyPins", "ActiveKeyPin" }.Select(variable => new JObject(
                                                new JProperty("component", EVQICtrlrTLSServer),
                                                new JProperty("variable",  new JObject(new JProperty("name", variable)))
+                                           )).Append(new JObject(
+                                               new JProperty("component", EVQICtrlrTLSServer),
+                                               new JProperty("variable",  new JObject(new JProperty("name", "KeyValidFrom"), new JProperty("instance", nextPin.ToHex())))
                                            ))
                                        ))
                                    )
@@ -767,7 +802,7 @@ namespace cloud.charging.open.LocalController.Tests
 
                 Assert.That(results.Values.Select(result => result.Status), Is.All.EqualTo("Accepted"), answer.ToString(Formatting.None));
                 Assert.That(results.GetValueOrDefault("KeyPins").     Value, Is.EqualTo($"{currentPin.ToHex()},{nextPin.ToHex()}"));
-                Assert.That(results.GetValueOrDefault("NextKeyPin").  Value, Is.EqualTo(nextPin.ToHex()));
+                Assert.That(results.GetValueOrDefault("KeyValidFrom").Value, Is.EqualTo(nextStart.ToISO8601()));
                 Assert.That(results.GetValueOrDefault("ActiveKeyPin").Value, Is.EqualTo(currentPin.ToHex()));
 
             });
@@ -776,22 +811,22 @@ namespace cloud.charging.open.LocalController.Tests
 
         #endregion
 
-        #region TheSwitch_OverTheLine_IsTakenAndReported()
+        #region AStartOverTheLine_IsTakenAndReported()
 
         /// <summary>
-        /// The CSMS writes the next key's pin into the controller's ActiveKeyPin: accepted, switched without
-        /// dropping a station connected before, and reported by the security event with both pins - in the
-        /// frame of the mode, from the controller.
+        /// The CSMS writes the start of the key ahead to a moment that has come: accepted, that key presented
+        /// without dropping a station connected before, and reported by the security event with both pins -
+        /// in the frame of the mode, from the controller.
         /// </summary>
         [Test]
-        public async Task TheSwitch_OverTheLine_IsTakenAndReported()
+        public async Task AStartOverTheLine_IsTakenAndReported()
         {
 
             var (cs001, status) = await Connect("cs001", cs001Key, currentPin, nextPin);
 
             Assert.That(status, Is.EqualTo(HTTPStatusCode.SwitchingProtocols), Log);
 
-            var answer  = await csms.Ask("SetVariables", ActiveKeyPinPayload(nextPin.ToHex()));
+            var answer  = await csms.Ask("SetVariables", KeyValidFromPayload(nextPin, await AMomentThatHasCome()));
             var result  = SetResult(answer);
 
             var told    = await csms.SentRequest("SecurityEventNotification",
@@ -801,10 +836,10 @@ namespace cloud.charging.open.LocalController.Tests
             Assert.Multiple(() => {
 
                 Assert.That(result.Status,                                       Is.EqualTo("Accepted"), result.Info);
-                Assert.That(StationPortCertificates.CurrentPin(controller),     Is.EqualTo(nextPin), "the store was not switched");
-                Assert.That(cs001.Connected,                                     Is.True, "the station connected before the switch was dropped");
+                Assert.That(StationPortCertificates.CurrentPin(controller),     Is.EqualTo(nextPin), "the key whose start came is not presented");
+                Assert.That(cs001.Connected,                                     Is.True, "the station connected before was dropped");
 
-                Assert.That(told,                                                Is.Not.Null, "the CSMS was not told of the switch");
+                Assert.That(told,                                                Is.Not.Null, "the CSMS was not told of the change");
                 Assert.That(told is null ? "" : PayloadOf(told)?["techInfo"]?.Value<String>(),
                                                                                  Is.EqualTo($"TLS server key switched: key pin {currentPin.ToHex()} -> {nextPin.ToHex()}"));
                 Assert.That(told is not null && IsOverlay(told),                 Is.EqualTo(Overlay));
@@ -833,7 +868,7 @@ namespace cloud.charging.open.LocalController.Tests
 
             Assert.That(status, Is.EqualTo(HTTPStatusCode.SwitchingProtocols), Log);
 
-            var answer     = await csms.Ask("SetVariables", ActiveKeyPinPayload(nextPin.ToHex()), Destination: "cs001");
+            var answer     = await csms.Ask("SetVariables", KeyValidFromPayload(nextPin, await AMomentThatHasCome()), Destination: "cs001");
 
             var atStation  = stationsGot.Where(got => got.Item1 == "cs001" &&
                                                       got.Item2[0].Value<Int32>() == 2 &&
@@ -850,7 +885,7 @@ namespace cloud.charging.open.LocalController.Tests
                     Assert.That(SourceOf(answer),                                Is.EqualTo("cs001"), "the answer does not name the station as where it comes from");
                 }
 
-                Assert.That(StationPortCertificates.CurrentPin(controller),     Is.EqualTo(currentPin), "the controller's key was switched by a request for a station");
+                Assert.That(StationPortCertificates.CurrentPin(controller),     Is.EqualTo(currentPin), "the controller's key was changed by a request for a station");
                 Assert.That(StationPortCertificates.NextPin(controller),        Is.EqualTo(nextPin));
 
             });

@@ -36,6 +36,9 @@ using cloud.charging.open.protocols.WWCP.Node.TestKit;
 using cloud.charging.open.LocalController.OCPP;
 using cloud.charging.open.protocols.OCPP.Node.Serving;
 using cloud.charging.open.protocols.WWCP.Node.Logins;
+using cloud.charging.open.protocols.WWCP.Node.Certificates;
+
+using OCPPv2_1 = cloud.charging.open.protocols.OCPPv2_1;
 
 #endregion
 
@@ -43,16 +46,17 @@ namespace cloud.charging.open.LocalController.Tests
 {
 
     /// <summary>
-    /// The key pins of the station port as the CSMS sees them, and the switch to the next key as the
-    /// CSMS orders it: EVQICtrlr[TLSServer] of the local controller's own Device Model (white paper
-    /// "Key Pins and TLS 1.3 Raw Public Keys for Local Controllers", sections 5.5 and 7.4), over the
-    /// controller's real uplink and real station connections.
+    /// The key pins of the station port as the CSMS sees them, and each key's start and end as the
+    /// CSMS writes them: EVQICtrlr[TLSServer] of the local controller's own Device Model (Key Pins
+    /// Specification 0.2, sections 7.2, 9 and 10.3), over the controller's real uplink and real station
+    /// connections.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The controller 'lc002' has a server key and an announced next key, connects to a CSMS and lets the
-    /// stations cs001 and cs002 in by the key pins of their own keys over wss://. The stations pin the
-    /// controller by both of its pins, as the CSMS would have given them before a rollover.
+    /// The controller 'lc002' has a server key valid from when it was made and a key whose start lies a
+    /// day ahead, connects to a CSMS and lets the stations cs001 and cs002 in by the key pins of their
+    /// own keys over wss://. The stations pin the controller by both of its pins, as the CSMS would have
+    /// given them before a rollover.
     /// </para>
     /// <para>
     /// The CSMS is of the least kind: a Hermod WebSocket server that answers what the controller sends
@@ -256,7 +260,7 @@ namespace cloud.charging.open.LocalController.Tests
 
         private KeyPin           currentPin  = default!;
         private KeyPin           nextPin     = default!;
-        private String           nextId      = default!;
+        private DateTimeOffset   nextStart;
 
         private ECDsa            cs001Key    = default!;
         private ECDsa            cs002Key    = default!;
@@ -283,7 +287,7 @@ namespace cloud.charging.open.LocalController.Tests
             cs001Key  = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             cs002Key  = ECDsa.Create(ECCurve.NamedCurves.nistP256);
 
-            #region The server key and the next one, made before anything starts
+            #region The server key and one whose start lies ahead, made before anything starts
 
             // Before the controller is built, because whether the port speaks
             // TLS at all is decided when it starts.
@@ -293,12 +297,12 @@ namespace cloud.charging.open.LocalController.Tests
 
             currentPin   = StationPortCertificates.AServerKey(keys).KeyPin;
 
-            var next     = StationPortCertificates.AServerKey(keys, AsNext: true);
+            // To the second, as the CSMS reads and writes it.
+            nextStart    = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddDays(1).ToUnixTimeSeconds());
 
-            nextPin      = next.KeyPin;
+            Assert.That(keys.TryCreateServerKey(StationPortCertificates.Listener, null, nextStart, null, out var next, out var nextError), Is.True, nextError);
 
-            // What a next key is taken away by: its carrier.
-            nextId       = next.CarrierId;
+            nextPin      = next!.KeyPin;
 
             #endregion
 
@@ -572,11 +576,11 @@ namespace cloud.charging.open.LocalController.Tests
 
         #endregion
 
-        #region (private) GetTLSServer() / SetActiveKeyPin(Pin, Destination = null)
+        #region (private) GetTLSServer() / GetKeyWindows(Pins) / SetKeyWindow(Variable, Pin, Value, Destination = null)
 
         /// <summary>
-        /// GetVariables of every variable of EVQICtrlr[TLSServer], from the controller itself: variable
-        /// name to (status, value).
+        /// GetVariables of every variable of EVQICtrlr[TLSServer] without an instance, and of NextKeyPin
+        /// of version 0.1, from the controller itself: variable name to (status, value).
         /// </summary>
         private async Task<Dictionary<String, (String? Status, String? Value)>> GetTLSServer()
         {
@@ -604,14 +608,47 @@ namespace cloud.charging.open.LocalController.Tests
         }
 
         /// <summary>
-        /// SetVariables of EVQICtrlr[TLSServer].ActiveKeyPin to the given value: the result's status,
-        /// reason code and additional info.
+        /// GetVariables of KeyValidFrom, KeyValidUntil and KeyCreated of each of the given key pins, from
+        /// the controller itself: "variable[pin]" to (status, value).
         /// </summary>
-        private async Task<(String? Status, String? Reason, String? Info)> SetActiveKeyPin(String   Value,
-                                                                                         String?  Destination   = null)
+        private async Task<Dictionary<String, (String? Status, String? Value)>> GetKeyWindows(params KeyPin[] Pins)
         {
 
-            var answer = await csms.Ask("SetVariables", ActiveKeyPinPayload(Value), Destination);
+            var answer = await csms.Ask(
+                                   "GetVariables",
+                                   new JObject(
+                                       new JProperty("getVariableData", new JArray(
+                                           Pins.SelectMany(pin => new[] { "KeyValidFrom", "KeyValidUntil", "KeyCreated" }.Select(variable => new JObject(
+                                               new JProperty("component", EVQICtrlrTLSServer),
+                                               new JProperty("variable",  new JObject(new JProperty("name",     variable),
+                                                                                      new JProperty("instance", pin.ToHex())))
+                                           )))
+                                       ))
+                                   )
+                               );
+
+            Assert.That(answer[0].Value<Int32>(), Is.EqualTo(3), answer.ToString(Formatting.None));
+
+            return (answer[2]?["getVariableResult"] as JArray ?? []).
+                       OfType<JObject>().
+                       ToDictionary(result => $"{result["variable"]?["name"]?.Value<String>()}[{result["variable"]?["instance"]?.Value<String>()}]",
+                                    result => (result["attributeStatus"]?.Value<String>(),
+                                               result["attributeValue"]?. Value<String>()));
+
+        }
+
+        /// <summary>
+        /// SetVariables of EVQICtrlr[TLSServer].Variable[Pin] - KeyValidFrom or KeyValidUntil of a key, or
+        /// ActiveKeyPin without a pin - to the given value: the result's status, reason code and
+        /// additional info.
+        /// </summary>
+        private async Task<(String? Status, String? Reason, String? Info)> SetKeyWindow(String   Variable,
+                                                                                      KeyPin?  Pin,
+                                                                                      String   Value,
+                                                                                      String?  Destination   = null)
+        {
+
+            var answer = await csms.Ask("SetVariables", KeyWindowPayload(Variable, Pin, Value), Destination);
 
             Assert.That(answer[0].Value<Int32>(), Is.EqualTo(3), answer.ToString(Formatting.None));
 
@@ -624,22 +661,55 @@ namespace cloud.charging.open.LocalController.Tests
         }
 
         /// <summary>
-        /// The payload of a SetVariables of EVQICtrlr[TLSServer].ActiveKeyPin to the given value.
+        /// The payload of a SetVariables of EVQICtrlr[TLSServer].Variable[Pin] to the given value.
         /// </summary>
-        private static JObject ActiveKeyPinPayload(String Value)
+        private static JObject KeyWindowPayload(String   Variable,
+                                                KeyPin?  Pin,
+                                                String   Value)
 
             => new (
                    new JProperty("setVariableData", new JArray(
                        new JObject(
                            new JProperty("attributeValue",  Value),
                            new JProperty("component",       EVQICtrlrTLSServer),
-                           new JProperty("variable",        new JObject(new JProperty("name", "ActiveKeyPin")))
+                           new JProperty("variable",        Pin is null
+                                                                ? new JObject(new JProperty("name", Variable))
+                                                                : new JObject(new JProperty("name", Variable), new JProperty("instance", Pin.ToHex())))
                        )
                    ))
                );
 
         private static JObject EVQICtrlrTLSServer
             => new (new JProperty("name", "EVQICtrlr"), new JProperty("instance", "TLSServer"));
+
+        /// <summary>
+        /// A moment as the CSMS writes it: RFC 3339 in UTC, to the second.
+        /// </summary>
+        private static String RFC3339(DateTimeOffset Moment)
+            => Moment.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ");
+
+        /// <summary>
+        /// A moment that has passed, and is after the start of the key presented now - to the second,
+        /// as the CSMS writes it: a start written there makes a key the newest one valid, an end written
+        /// there ends the key presented now.
+        /// </summary>
+        private async Task<DateTimeOffset> AMomentThatHasCome()
+        {
+
+            var moment = DateTimeOffset.FromUnixTimeSeconds(KeyOf(currentPin).CreatedAt.ToUnixTimeSeconds() + 1);
+
+            while (DateTimeOffset.UtcNow <= moment)
+                await Task.Delay(50);
+
+            return moment;
+
+        }
+
+        /// <summary>
+        /// The window of a server key of the station port, as the store holds it now.
+        /// </summary>
+        private ServerKey KeyOf(KeyPin Pin)
+            => controller.Certificates.ServerKeys(StationPortCertificates.Listener).Single(key => key.KeyPin == Pin);
 
         /// <summary>
         /// The answer to a station's own request of the given id, once there is one or the guard has
@@ -713,26 +783,42 @@ namespace cloud.charging.open.LocalController.Tests
         #endregion
 
 
-        #region GetVariables_TheCSMSReadsBothKeyPins()
+        #region GetVariables_TheCSMSReadsTheKeyPinsAndEachKeysWindow()
 
         /// <summary>
-        /// The CSMS reads the pins it hands the stations ahead of a rollover: the current key's first,
-        /// then the next key's, when the current key was made, and that no raw public keys are offered.
+        /// The CSMS reads the pins it hands the stations ahead of a rollover: the key presented now
+        /// first, then the key whose start lies ahead; which key is presented, when it was made, and that
+        /// no raw public keys are offered - NextKeyPin of version 0.1 no more. And per key its start, its
+        /// end and when it was made: "" for a start or an end it does not have, nothing for a pin that is
+        /// no key of the port (Key Pins Specification 0.2, 7.2).
         /// </summary>
         [Test]
-        public async Task GetVariables_TheCSMSReadsBothKeyPins()
+        public async Task GetVariables_TheCSMSReadsTheKeyPinsAndEachKeysWindow()
         {
 
-            var tlsServer = await GetTLSServer();
+            var tlsServer  = await GetTLSServer();
+            var windows    = await GetKeyWindows(currentPin, nextPin, APin());
+            var current    = KeyOf(currentPin);
+            var next       = KeyOf(nextPin);
 
             Assert.Multiple(() => {
 
-                Assert.That(tlsServer.Values.Select(result => result.Status),  Is.All.EqualTo("Accepted"), String.Join(", ", tlsServer));
                 Assert.That(tlsServer["KeyPins"].      Value,                  Is.EqualTo($"{currentPin.ToHex()},{nextPin.ToHex()}"));
-                Assert.That(tlsServer["NextKeyPin"].   Value,                  Is.EqualTo(nextPin.ToHex()));
                 Assert.That(tlsServer["ActiveKeyPin"]. Value,                  Is.EqualTo(currentPin.ToHex()));
-                Assert.That(tlsServer["KeyCreated"].   Value,                  Is.EqualTo(controller.Certificates.GetCurrentAndNextKey(StationPortCertificates.Listener, out _)!.CreatedAt.ToISO8601()));
+                Assert.That(tlsServer["KeyCreated"].   Value,                  Is.EqualTo(current.CreatedAt.ToISO8601()));
                 Assert.That(tlsServer["RawPublicKeys"].Value,                  Is.EqualTo("Off"));
+                Assert.That(tlsServer.Where(result => result.Key != "NextKeyPin").Select(result => result.Value.Status),
+                                                                               Is.All.EqualTo("Accepted"), String.Join(", ", tlsServer));
+                Assert.That(tlsServer["NextKeyPin"].   Status,                 Is.EqualTo("UnknownVariable"), "NextKeyPin of version 0.1 is still answered");
+
+                Assert.That(windows[$"KeyValidFrom[{currentPin.ToHex()}]"].  Value,  Is.Empty);
+                Assert.That(windows[$"KeyValidUntil[{currentPin.ToHex()}]"]. Value,  Is.Empty);
+                Assert.That(windows[$"KeyCreated[{currentPin.ToHex()}]"].    Value,  Is.EqualTo(current.CreatedAt.ToISO8601()));
+                Assert.That(windows[$"KeyValidFrom[{nextPin.ToHex()}]"].     Value,  Is.EqualTo(nextStart.ToISO8601()));
+                Assert.That(windows[$"KeyValidUntil[{nextPin.ToHex()}]"].    Value,  Is.Empty);
+                Assert.That(windows[$"KeyCreated[{nextPin.ToHex()}]"].       Value,  Is.EqualTo(next.CreatedAt.ToISO8601()));
+                Assert.That(windows.Where(result => !result.Key.Contains(currentPin.ToHex()) && !result.Key.Contains(nextPin.ToHex())).Select(result => result.Value.Status),
+                                                                                     Has.None.EqualTo("Accepted"), "a pin that is no key of the port was answered");
 
             });
 
@@ -851,27 +937,29 @@ namespace cloud.charging.open.LocalController.Tests
 
         #endregion
 
-        #region SetVariables_TheNextKeyPin_SwitchesWithoutDroppingAStation()
+        #region SetVariables_AStartThatHasCome_PresentsTheKeyWithoutDroppingAStation()
 
         /// <summary>
-        /// The rollover itself. The CSMS writes the next key's pin into ActiveKeyPin: accepted, and the
-        /// station port presents the next key from the next handshake on - to a station that connects
-        /// now, which sees the new pin, and is refused where it pinned only the old one. A station
-        /// connected before stays connected. The CSMS is told by a security event with both pins, the log
-        /// says who switched, the CSMS reads the new key as the only one, and the old key is no way back.
+        /// The rollover itself (Key Pins Specification 0.2, 10.3). The CSMS writes KeyValidFrom of the key
+        /// whose start lay ahead to a moment that has come: accepted, and the station port presents that
+        /// key from the next handshake on, as the newest key valid - to a station that connects now, which
+        /// sees the new pin, and is refused where it pinned only the old one. A station connected before
+        /// stays connected. The CSMS is told by a security event with both pins, the log says who wrote
+        /// what, and the CSMS reads the new key as the one presented, the old one still pinned: nothing
+        /// ended it. A later start again is the way back.
         /// </summary>
         [Test]
-        public async Task SetVariables_TheNextKeyPin_SwitchesWithoutDroppingAStation()
+        public async Task SetVariables_AStartThatHasCome_PresentsTheKeyWithoutDroppingAStation()
         {
 
             var (cs001, cs001Status, cs001Saw) = await Connect("cs001", cs001Key, currentPin, nextPin);
 
             Assert.Multiple(() => {
                 Assert.That(cs001Status,                           Is.EqualTo(HTTPStatusCode.SwitchingProtocols), Log);
-                Assert.That(cs001Saw.Select(result => result.Pin), Has.All.EqualTo(currentPin), "before the switch the current key is presented");
+                Assert.That(cs001Saw.Select(result => result.Pin), Has.All.EqualTo(currentPin), "before its start the key is presented");
             });
 
-            var switched                          = await SetActiveKeyPin(nextPin.ToHex());
+            var written                           = await SetKeyWindow("KeyValidFrom", nextPin, RFC3339(await AMomentThatHasCome()));
 
             var stillUp                           = await StillUp(cs001);
 
@@ -880,86 +968,59 @@ namespace cloud.charging.open.LocalController.Tests
 
             var events                            = await KeySwitchEvents(EventPatience);
             var tlsServer                         = await GetTLSServer();
-            var back                              = await SetActiveKeyPin(currentPin.ToHex());
 
             Assert.Multiple(() => {
 
-                Assert.That(switched.Status,                            Is.EqualTo("Accepted"), switched.Info);
+                Assert.That(written.Status,                             Is.EqualTo("Accepted"), written.Info);
                 Assert.That(StationPortCertificates.CurrentPin(controller),
-                                                                        Is.EqualTo(nextPin),    "the store was not switched");
-                Assert.That(StationPortCertificates.NextKeyOf(controller), Is.Null);
+                                                                        Is.EqualTo(nextPin),    "the key whose start came is not presented");
 
-                Assert.That(stillUp,                                    Is.True,                "the station connected before the switch was dropped");
-                Assert.That(cs001.Connected,                            Is.True,                "the station connected before the switch was dropped");
-                Assert.That(Registered,                                 Has.Member("cs001"),    "the station connected before the switch was dropped");
+                Assert.That(stillUp,                                    Is.True,                "the station connected before was dropped");
+                Assert.That(cs001.Connected,                            Is.True,                "the station connected before was dropped");
+                Assert.That(Registered,                                 Has.Member("cs001"),    "the station connected before was dropped");
 
                 Assert.That(cs002Status,                                Is.EqualTo(HTTPStatusCode.SwitchingProtocols), Log);
                 Assert.That(cs002Saw.Select(result => result.Pin),      Has.All.EqualTo(nextPin), "a new connection does not see the new key");
-                Assert.That(oldOnlyStatus,                              Is.Not.EqualTo(HTTPStatusCode.SwitchingProtocols), "a station that pinned only the old key was let in after the switch");
+                Assert.That(oldOnlyStatus,                              Is.Not.EqualTo(HTTPStatusCode.SwitchingProtocols), "a station that pinned only the old key was let in");
 
-                Assert.That(events,                                     Has.Length.EqualTo(1),  "the CSMS was not told of the switch exactly once");
+                Assert.That(events,                                     Has.Length.EqualTo(1),  "the CSMS was not told of the change exactly once");
                 Assert.That(events.FirstOrDefault() ?? "",              Does.Contain(currentPin.ToHex()).And.Contain(nextPin.ToHex()));
-                Assert.That(said,                                       Has.Some.Contains("'CSMS' switched the charging station server to the server key").
-                                                                                 And.Some.Contains("ActiveKeyPin"));
+                Assert.That(said,                                       Has.Some.Contains($"'CSMS' wrote 'EVQICtrlr[TLSServer].KeyValidFrom[{nextPin.ToHex()}]' over OCPP"));
 
-                Assert.That(tlsServer["KeyPins"].     Value,            Is.EqualTo(nextPin.ToHex()));
-                Assert.That(tlsServer["NextKeyPin"].  Value,            Is.Empty);
+                Assert.That(tlsServer["KeyPins"].     Value,            Is.EqualTo($"{nextPin.ToHex()},{currentPin.ToHex()}"));
                 Assert.That(tlsServer["ActiveKeyPin"].Value,            Is.EqualTo(nextPin.ToHex()));
 
-                Assert.That(back.Status,                                Is.EqualTo("Rejected"), "the key switched away from is a way back");
-                Assert.That(back.Info ?? "",                            Does.Contain("none announced"));
+            });
+
+            var back    = await SetKeyWindow("KeyValidFrom", nextPin, RFC3339(nextStart));
+
+            Assert.Multiple(() => {
+                Assert.That(back.Status,                                Is.EqualTo("Accepted"), back.Info);
                 Assert.That(StationPortCertificates.CurrentPin(controller),
-                                                                        Is.EqualTo(nextPin));
-
+                                                                        Is.EqualTo(currentPin), "a later start is no way back");
             });
 
         }
 
         #endregion
 
-        #region SetVariables_TheCurrentKeyPin_IsAcceptedAndChangesNothing()
+        #region SetVariables_ActiveKeyPin_IsReadOnly()
 
         /// <summary>
-        /// The write is idempotent: the current key's pin - a CSMS repeating its switch after a lost
-        /// response, or confirming the key - is accepted, and nothing is switched or reported.
+        /// The switch of version 0.1 is gone: ActiveKeyPin is read-only, the pin of the key whose start
+        /// lies ahead is refused there, and nothing is changed or reported.
         /// </summary>
         [Test]
-        public async Task SetVariables_TheCurrentKeyPin_IsAcceptedAndChangesNothing()
+        public async Task SetVariables_ActiveKeyPin_IsReadOnly()
         {
 
-            var result  = await SetActiveKeyPin(currentPin.ToHexWithColons());
+            var result  = await SetKeyWindow("ActiveKeyPin", null, nextPin.ToHex());
             var events  = await KeySwitchEvents(NoEventPatience);
 
             Assert.Multiple(() => {
-                Assert.That(result.Status,                                       Is.EqualTo("Accepted"), result.Info);
+                Assert.That(result.Status,                                       Is.Not.EqualTo("Accepted"), result.Info);
                 Assert.That(StationPortCertificates.CurrentPin(controller),    Is.EqualTo(currentPin));
-                Assert.That(StationPortCertificates.NextPin(controller),       Is.EqualTo(nextPin));
-                Assert.That(events,                                              Is.Empty, "a switch was reported where nothing switched");
-            });
-
-        }
-
-        #endregion
-
-        #region SetVariables_APinThatIsNeither_IsRejected()
-
-        /// <summary>
-        /// A pin that is neither the current key's nor the next key's is refused, with a reason that
-        /// names both; nothing is switched or reported.
-        /// </summary>
-        [Test]
-        public async Task SetVariables_APinThatIsNeither_IsRejected()
-        {
-
-            var result  = await SetActiveKeyPin(APin().ToHex());
-            var events  = await KeySwitchEvents(NoEventPatience);
-
-            Assert.Multiple(() => {
-                Assert.That(result.Status,                                       Is.EqualTo("Rejected"));
-                Assert.That(result.Reason,                                       Is.EqualTo("InvalidValue"));
-                Assert.That(result.Info ?? "",                                   Does.Contain(currentPin.ToHex()).And.Contain(nextPin.ToHex()), "the reason does not name the current and the next key");
-                Assert.That(StationPortCertificates.CurrentPin(controller),    Is.EqualTo(currentPin));
-                Assert.That(StationPortCertificates.NextPin(controller),       Is.EqualTo(nextPin));
+                Assert.That(KeyOf(nextPin).ValidFrom,                            Is.EqualTo(nextStart));
                 Assert.That(events,                                              Is.Empty);
             });
 
@@ -967,117 +1028,169 @@ namespace cloud.charging.open.LocalController.Tests
 
         #endregion
 
-        #region SetVariables_WithoutANextKey_IsRejected()
+        #region SetVariables_TheWindowAKeyHas_IsAcceptedAndChangesNothing()
 
         /// <summary>
-        /// Where no next key is announced there is nothing to switch to: the pin of the key that was
-        /// announced and taken away again, and any other, are refused, and the current key stays.
+        /// The write is idempotent: a start or an end a key has already - a CSMS repeating its write after a
+        /// lost response - is accepted, and nothing is changed or reported.
         /// </summary>
         [Test]
-        public async Task SetVariables_WithoutANextKey_IsRejected()
+        public async Task SetVariables_TheWindowAKeyHas_IsAcceptedAndChangesNothing()
         {
 
-            Assert.That(controller.Certificates.Remove(nextId, out var error), Is.True, error);
-
-            var former  = await SetActiveKeyPin(nextPin.ToHex());
-            var other   = await SetActiveKeyPin(APin().ToHex());
+            var start   = await SetKeyWindow("KeyValidFrom",  nextPin,    RFC3339(nextStart));
+            var noEnd   = await SetKeyWindow("KeyValidUntil", currentPin, "");
+            var events  = await KeySwitchEvents(NoEventPatience);
 
             Assert.Multiple(() => {
-                Assert.That(former.Status,                                       Is.EqualTo("Rejected"), "a key taken away was switched to");
-                Assert.That(former.Info ?? "",                                   Does.Contain("none announced"));
-                Assert.That(other. Status,                                       Is.EqualTo("Rejected"));
+                Assert.That(start.Status,                                        Is.EqualTo("Accepted"), start.Info);
+                Assert.That(noEnd.Status,                                        Is.EqualTo("Accepted"), noEnd.Info);
+                Assert.That(StationPortCertificates.CurrentPin(controller),    Is.EqualTo(currentPin));
+                Assert.That(KeyOf(nextPin).   ValidFrom,                         Is.EqualTo(nextStart));
+                Assert.That(KeyOf(currentPin).ValidUntil,                        Is.Null);
+                Assert.That(events,                                              Is.Empty, "a change was reported where nothing changed");
+            });
+
+        }
+
+        #endregion
+
+        #region SetVariables_AnEndNotAfterTheStart_IsInvalidValue()
+
+        /// <summary>
+        /// An end not after the key's start is refused with "InvalidValue"; nothing is changed or reported.
+        /// </summary>
+        [Test]
+        public async Task SetVariables_AnEndNotAfterTheStart_IsInvalidValue()
+        {
+
+            var result  = await SetKeyWindow("KeyValidUntil", nextPin, RFC3339(nextStart.AddHours(-1)));
+            var events  = await KeySwitchEvents(NoEventPatience);
+
+            Assert.Multiple(() => {
+                Assert.That(result.Status,                                       Is.EqualTo("Rejected"));
+                Assert.That(result.Reason,                                       Is.EqualTo("InvalidValue"), result.Info);
+                Assert.That(KeyOf(nextPin).ValidUntil,                           Is.Null);
+                Assert.That(StationPortCertificates.CurrentPin(controller),    Is.EqualTo(currentPin));
+                Assert.That(events,                                              Is.Empty);
+            });
+
+        }
+
+        #endregion
+
+        #region SetVariables_AnEndThatLeavesNoKeyValid_IsNoValidKey()
+
+        /// <summary>
+        /// An end that has come, of the only key valid now - the other one's start still lies ahead - would
+        /// leave every station refused: "NoValidKey", and the key stays presented. The same end once the
+        /// other key's start has come is accepted.
+        /// </summary>
+        [Test]
+        public async Task SetVariables_AnEndThatLeavesNoKeyValid_IsNoValidKey()
+        {
+
+            var ended   = RFC3339(await AMomentThatHasCome());
+
+            var refused = await SetKeyWindow("KeyValidUntil", currentPin, ended);
+
+            Assert.Multiple(() => {
+                Assert.That(refused.Status,                                      Is.EqualTo("Rejected"));
+                Assert.That(refused.Reason,                                      Is.EqualTo("NoValidKey"), refused.Info);
+                Assert.That(KeyOf(currentPin).ValidUntil,                        Is.Null);
                 Assert.That(StationPortCertificates.CurrentPin(controller),    Is.EqualTo(currentPin));
             });
 
+            var started = await SetKeyWindow("KeyValidFrom",  nextPin,    ended);
+            var taken   = await SetKeyWindow("KeyValidUntil", currentPin, ended);
+
+            Assert.Multiple(() => {
+                Assert.That(started.Status,                                      Is.EqualTo("Accepted"), started.Info);
+                Assert.That(taken.  Status,                                      Is.EqualTo("Accepted"), taken.Info);
+                Assert.That(KeyOf(currentPin).HasEndedAt(DateTimeOffset.UtcNow), Is.True);
+                Assert.That(StationPortCertificates.CurrentPin(controller),    Is.EqualTo(nextPin));
+            });
+
         }
 
         #endregion
 
-        #region TheSwitch_IsComparedWithTheNextKeyOfTheMoment()
+        #region SetVariables_APinThatIsNoKeyOfThePort_IsUnknownVariable()
 
         /// <summary>
-        /// Between EVQICtrlr's look at the keys and the switch, the keys can change on the command line or
-        /// the page. The switch gets the pin the CSMS wrote, and switches to that key or to none: a next
-        /// key announced meanwhile in place of it is not switched to, a switch to it made meanwhile is
-        /// not made again and answered as done, and with no next key at all nothing is switched.
+        /// A key pin that is no key of the station port - no key at all, or a key of another listener of
+        /// the same store, which nothing over OCPP names - is "UnknownVariable", and the other listener's
+        /// key keeps its window.
         /// </summary>
         [Test]
-        public async Task TheSwitch_IsComparedWithTheNextKeyOfTheMoment()
+        public async Task SetVariables_APinThatIsNoKeyOfThePort_IsUnknownVariable()
         {
 
-            var keySwitch  = new LocalController.TLSServerKeys(controller);
-            var store      = controller.Certificates;
-            var ocpp       = StationPortCertificates.Listener;
+            Assert.That(controller.Certificates.TryCreateServerKey("anotherone", null, null, null, out var otherKey, out var createError),
+                        Is.True, createError);
 
-            #region The next key the CSMS saw was taken away, and another announced
-
-            Assert.That(store.Remove(nextId, out var removeError), Is.True, removeError);
-            Assert.That(store.TryCreateServerKey(ocpp, null, AsNext: true, out var otherKey, out var createError), Is.True, createError);
-
-            var otherNext = otherKey!.KeyPin;
-
-            var replaced = await keySwitch.SwitchToNextKeyAsync(nextPin, null, CancellationToken.None);
+            var none    = await SetKeyWindow("KeyValidFrom", APin(),           RFC3339(nextStart));
+            var other   = await SetKeyWindow("KeyValidFrom", otherKey!.KeyPin, RFC3339(nextStart));
+            var events  = await KeySwitchEvents(NoEventPatience);
 
             Assert.Multiple(() => {
-                Assert.That(replaced?.ReasonCode,              Is.EqualTo("InvalidValue"), "the switch to a key no longer announced was accepted");
-                Assert.That(replaced?.AdditionalInfo ?? "",    Does.Contain(currentPin.ToHex()).And.Contain(otherNext!.ToHex()));
-                Assert.That(StationPortCertificates.CurrentPin(controller),          Is.EqualTo(currentPin), "another key than the one asked for was switched to");
-                Assert.That(StationPortCertificates.NextPin(controller),             Is.EqualTo(otherNext));
+                Assert.That(none. Status,                                        Is.EqualTo("UnknownVariable"), none.Info);
+                Assert.That(other.Status,                                        Is.EqualTo("UnknownVariable"), other.Info);
+                Assert.That(controller.Certificates.ServerKeys("anotherone").Single().ValidFrom,
+                                                                                 Is.Null, "the key of another listener was written");
+                Assert.That(StationPortCertificates.CurrentPin(controller),    Is.EqualTo(currentPin));
+                Assert.That(events,                                              Is.Empty);
             });
-
-            #endregion
-
-            #region No next key at all
-
-            Assert.That(store.Remove(StationPortCertificates.NextKeyOf(controller)!.CarrierId, out var removeAgainError), Is.True, removeAgainError);
-
-            var none = await keySwitch.SwitchToNextKeyAsync(otherNext!, null, CancellationToken.None);
-
-            Assert.Multiple(() => {
-                Assert.That(none?.ReasonCode,                  Is.EqualTo("InvalidValue"), "a switch with no next key was accepted");
-                Assert.That(StationPortCertificates.CurrentPin(controller),          Is.EqualTo(currentPin));
-            });
-
-            #endregion
-
-            #region Switched meanwhile, on the command line, and a new next key announced after it
-
-            Assert.That(store.TryCreateServerKey(ocpp, null, AsNext: true, out var thirdKey,  out var thirdError),  Is.True, thirdError);
-            Assert.That(store.TrySwitchToNextKey(ocpp, null, out _, out var switchError),                          Is.True, switchError);
-            Assert.That(store.TryCreateServerKey(ocpp, null, AsNext: true, out var fourthKey, out var fourthError), Is.True, fourthError);
-
-            var third   = thirdKey! .KeyPin;
-            var fourth  = fourthKey!.KeyPin;
-
-            var done = await keySwitch.SwitchToNextKeyAsync(third!, null, CancellationToken.None);
-
-            Assert.Multiple(() => {
-                Assert.That(done,                              Is.Null,               $"a switch made meanwhile was refused: {done?.AdditionalInfo}");
-                Assert.That(StationPortCertificates.CurrentPin(controller),          Is.EqualTo(third),     "the switch was made again, to the key announced after it");
-                Assert.That(StationPortCertificates.NextPin(controller),             Is.EqualTo(fourth));
-            });
-
-            #endregion
 
         }
 
         #endregion
 
-        #region SetVariables_ForTheStationBehind_IsForwardedAndSwitchesNothing()
+        #region TheSource_WritesNoKeyOfAnotherListener()
+
+        /// <summary>
+        /// Over OCPP a pin that is no key of the station port never reaches the source: EVQICtrlr knows
+        /// only the pins the source lists. The source holds itself to the station port all the same, for
+        /// whoever hands it a pin: a key of another listener of the same store is "UnknownVariable", and
+        /// keeps its window.
+        /// </summary>
+        [Test]
+        public async Task TheSource_WritesNoKeyOfAnotherListener()
+        {
+
+            Assert.That(controller.Certificates.TryCreateServerKey("anotherone", null, null, null, out var otherKey, out var createError),
+                        Is.True, createError);
+
+            OCPPv2_1.ITLSServerKeyWindows source = new LocalController.TLSServerKeys(controller);
+
+            var result = await source.SetKeyWindowAsync(otherKey!.KeyPin, "KeyValidFrom", nextStart, null, CancellationToken.None);
+
+            Assert.Multiple(() => {
+                Assert.That(result?.ReasonCode,                                  Is.EqualTo("UnknownVariable"), result?.AdditionalInfo);
+                Assert.That(controller.Certificates.ServerKeys("anotherone").Single().ValidFrom,
+                                                                                 Is.Null, "the key of another listener was written");
+                Assert.That(source.TLSServerKeys,                                Has.No.Member(otherKey.KeyPin));
+            });
+
+        }
+
+        #endregion
+
+        #region SetVariables_ForTheStationBehind_IsForwardedAndChangesNothing()
 
         /// <summary>
         /// The same write addressed to a station behind the controller is the station's: forwarded to
         /// it, answered by it, and the controller's own keys stay as they were.
         /// </summary>
         [Test]
-        public async Task SetVariables_ForTheStationBehind_IsForwardedAndSwitchesNothing()
+        public async Task SetVariables_ForTheStationBehind_IsForwardedAndChangesNothing()
         {
 
             var (cs001, status, _) = await Connect("cs001", cs001Key, currentPin, nextPin);
 
             Assert.That(status, Is.EqualTo(HTTPStatusCode.SwitchingProtocols), Log);
 
-            var result  = await SetActiveKeyPin(nextPin.ToHex(), Destination: "cs001");
+            var result  = await SetKeyWindow("KeyValidFrom", nextPin, RFC3339(await AMomentThatHasCome()), Destination: "cs001");
             var events  = await KeySwitchEvents(NoEventPatience);
 
             var atStation = stationsGot.Where(got => got.Item1 == "cs001" &&
@@ -1087,8 +1200,8 @@ namespace cloud.charging.open.LocalController.Tests
             Assert.Multiple(() => {
                 Assert.That(atStation,                                           Has.Length.EqualTo(1), "the station did not get the request");
                 Assert.That(result.Status,                                       Is.EqualTo("UnknownComponent"), "the answer is not the station's");
-                Assert.That(StationPortCertificates.CurrentPin(controller),    Is.EqualTo(currentPin), "the controller's key was switched by a request for a station");
-                Assert.That(StationPortCertificates.NextPin(controller),       Is.EqualTo(nextPin));
+                Assert.That(StationPortCertificates.CurrentPin(controller),    Is.EqualTo(currentPin), "the controller's key was changed by a request for a station");
+                Assert.That(KeyOf(nextPin).ValidFrom,                            Is.EqualTo(nextStart));
                 Assert.That(events,                                              Is.Empty);
             });
 
@@ -1100,9 +1213,9 @@ namespace cloud.charging.open.LocalController.Tests
 
         /// <summary>
         /// A station on the station port that addresses the controller itself, in the frame of the
-        /// overlay network, cannot switch the key every station of the site pins - neither as itself nor
+        /// overlay network, cannot change the keys every station of the site pins - neither as itself nor
         /// calling itself the CSMS, which that frame lets it write: refused at the door with a
-        /// SecurityError, and nothing is switched or reported.
+        /// SecurityError, and nothing is changed or reported.
         /// </summary>
         [Test]
         public async Task SetVariables_FromAStation_IsRefused()
@@ -1112,8 +1225,10 @@ namespace cloud.charging.open.LocalController.Tests
 
             Assert.That(status, Is.EqualTo(HTTPStatusCode.SwitchingProtocols), Log);
 
-            await cs001.SendTextMessage(new JArray(2, "lc002", "cs001", "station-1", "SetVariables", ActiveKeyPinPayload(nextPin.ToHex())).ToString(Formatting.None));
-            await cs001.SendTextMessage(new JArray(2, "lc002", "CSMS",  "station-2", "SetVariables", ActiveKeyPinPayload(nextPin.ToHex())).ToString(Formatting.None));
+            var now = RFC3339(await AMomentThatHasCome());
+
+            await cs001.SendTextMessage(new JArray(2, "lc002", "cs001", "station-1", "SetVariables", KeyWindowPayload("KeyValidFrom", nextPin, now)).ToString(Formatting.None));
+            await cs001.SendTextMessage(new JArray(2, "lc002", "CSMS",  "station-2", "SetVariables", KeyWindowPayload("KeyValidFrom", nextPin, now)).ToString(Formatting.None));
 
             var asItself  = await AnswerTo("station-1");
             var asCSMS    = await AnswerTo("station-2");
@@ -1121,13 +1236,13 @@ namespace cloud.charging.open.LocalController.Tests
 
             Assert.Multiple(() => {
 
-                Assert.That(asItself?[0].Value<Int32>(),                         Is.EqualTo(4), $"a station's write of the controller's ActiveKeyPin was not refused: {asItself?.ToString(Formatting.None)}");
+                Assert.That(asItself?[0].Value<Int32>(),                         Is.EqualTo(4), $"a station's write of the controller's KeyValidFrom was not refused: {asItself?.ToString(Formatting.None)}");
                 Assert.That(asItself?[2].Value<String>(),                        Is.EqualTo("SecurityError"));
                 Assert.That(asCSMS?  [0].Value<Int32>(),                         Is.EqualTo(4), $"a station calling itself the CSMS was not refused: {asCSMS?.ToString(Formatting.None)}");
                 Assert.That(asCSMS?  [2].Value<String>(),                        Is.EqualTo("SecurityError"));
 
-                Assert.That(StationPortCertificates.CurrentPin(controller),    Is.EqualTo(currentPin), "a station switched the controller's key");
-                Assert.That(StationPortCertificates.NextPin(controller),       Is.EqualTo(nextPin));
+                Assert.That(StationPortCertificates.CurrentPin(controller),    Is.EqualTo(currentPin), "a station changed the controller's key");
+                Assert.That(KeyOf(nextPin).ValidFrom,                            Is.EqualTo(nextStart));
                 Assert.That(events,                                              Is.Empty);
 
             });
@@ -1136,23 +1251,61 @@ namespace cloud.charging.open.LocalController.Tests
 
         #endregion
 
-        #region ASwitchOnTheCommandLine_IsToldToTheCSMS()
+        #region AStartWrittenOnTheCommandLine_IsToldToTheCSMS()
 
         /// <summary>
-        /// A switch the CSMS did not ask for - on the command line, as "serverKeys switch" makes it - is
-        /// told to it all the same: the stations' pins are the CSMS's to hand out.
+        /// A change of the key presented the CSMS did not ask for - a start written on the command line,
+        /// as "serverKeys window" writes it - is told to it all the same: the stations' pins are the
+        /// CSMS's to hand out.
         /// </summary>
         [Test]
-        public async Task ASwitchOnTheCommandLine_IsToldToTheCSMS()
+        public async Task AStartWrittenOnTheCommandLine_IsToldToTheCSMS()
         {
 
-            Assert.That(controller.Certificates.TrySwitchToNextKey(StationPortCertificates.Listener, null, out _, out var error), Is.True, error);
+            Assert.That(controller.Certificates.TrySetServerKeyWindow(nextPin, true, await AMomentThatHasCome(), false, null, out _, out _, out var error),
+                        Is.True, error);
 
             var events = await KeySwitchEvents(EventPatience);
 
             Assert.Multiple(() => {
-                Assert.That(events,                          Has.Length.EqualTo(1), "the CSMS was not told of the switch");
+                Assert.That(events,                          Has.Length.EqualTo(1), "the CSMS was not told of the change");
                 Assert.That(events.FirstOrDefault() ?? "",   Is.EqualTo($"TLS server key switched: key pin {currentPin.ToHex()} -> {nextPin.ToHex()}"));
+            });
+
+        }
+
+        #endregion
+
+        #region AStartThatComes_PresentsTheKeyByItself_AndTellsNothing()
+
+        /// <summary>
+        /// Nothing switches: a key whose start comes is presented from then on by itself, as the newest
+        /// key valid, and no security event is sent for it - the CSMS wrote or read that start.
+        /// </summary>
+        [Test]
+        public async Task AStartThatComes_PresentsTheKeyByItself_AndTellsNothing()
+        {
+
+            var start = DateTimeOffset.UtcNow.AddSeconds(2);
+
+            Assert.That(controller.Certificates.TrySetServerKeyWindow(nextPin, true, start, false, null, out _, out _, out var error),
+                        Is.True, error);
+
+            Assert.That(StationPortCertificates.CurrentPin(controller), Is.EqualTo(currentPin), "presented before its start");
+
+            var giveUp = DateTimeOffset.UtcNow + Guard;
+
+            while (DateTimeOffset.UtcNow < giveUp && StationPortCertificates.CurrentPin(controller) != nextPin)
+                await Task.Delay(50);
+
+            var (_, status, saw) = await Connect("cs002", cs002Key, currentPin, nextPin);
+            var events           = await KeySwitchEvents(NoEventPatience);
+
+            Assert.Multiple(() => {
+                Assert.That(StationPortCertificates.CurrentPin(controller), Is.EqualTo(nextPin), "the key whose start came is not presented");
+                Assert.That(status,                                         Is.EqualTo(HTTPStatusCode.SwitchingProtocols), Log);
+                Assert.That(saw.Select(result => result.Pin),               Has.All.EqualTo(nextPin));
+                Assert.That(events,                                         Is.Empty, "a start that came by itself was reported");
             });
 
         }

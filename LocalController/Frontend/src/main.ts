@@ -40,8 +40,8 @@ setNodeTraits({ oneNodePerOCPPVersion: false, isConnectedTo: true });
 // see WWCP_Node's start.ts. Server identities is the node's store too: who the
 // web interface is where it is served over HTTPS from the store, and what the
 // station port presents - a TLS server identity told "ocpp", or the carrier
-// of a server key the stations pin, with the key pins and the switch to the
-// next key.
+// of a server key the stations pin, with the key pins and each key's start
+// and end.
 startNode({
 
     name:  'Local Controller',

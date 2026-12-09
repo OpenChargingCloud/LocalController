@@ -370,7 +370,7 @@ namespace cloud.charging.open.LocalController
             AttachSignaturePolicy(lc01);
 
             // EVQICtrlr[TLSServer]: the key pins of the station port for the
-            // CSMS to read, and the switch to its next key for it to write.
+            // CSMS to read, and each key's start and end for it to write.
             AttachKeyPins(lc01);
 
             // The cards of the stations are the CSMS's to decide on: sent on,
