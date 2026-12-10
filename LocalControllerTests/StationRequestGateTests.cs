@@ -451,7 +451,10 @@ namespace cloud.charging.open.LocalController.Tests
                 _            = ask(asCSMS);
                 var refused  = await ask(asItself);
 
-                var atCS002  = await Received(cs002, TimeSpan.FromMilliseconds(800));
+                var (atCS002, closed) = await Received(cs002, TimeSpan.FromMilliseconds(800));
+
+                if (closed is not null)
+                    TestContext.Out.WriteLine($"cs002 was closed while it waited: {closed}");
 
                 Assert.Multiple(() => {
                     Assert.That(refused?[0].Value<Int32>(),  Is.EqualTo(4), $"the station was not told: {refused?.ToString(Formatting.None)}");
@@ -467,13 +470,19 @@ namespace cloud.charging.open.LocalController.Tests
         }
 
         /// <summary>
-        /// What the station got within the given time.
+        /// The messages the station got within the given time, each put together from its frames - and,
+        /// where the connection was closed meanwhile, its close status and reason.
         /// </summary>
-        private static async Task<String[]> Received(ClientWebSocket Client, TimeSpan Within)
+        /// <remarks>
+        /// A close frame is no message: ReceiveAsync gives it with a count of 0, and read as text it once
+        /// counted as an empty message a station had been sent.
+        /// </remarks>
+        private static async Task<(String[] Messages, String? Closed)> Received(ClientWebSocket Client, TimeSpan Within)
         {
 
             var got     = new List<String>();
             var buffer  = new Byte[64 * 1024];
+            var closed  = default(String);
 
             using var timeout = new CancellationTokenSource(Within);
 
@@ -481,16 +490,36 @@ namespace cloud.charging.open.LocalController.Tests
             {
                 while (true)
                 {
-                    var result = await Client.ReceiveAsync(buffer, timeout.Token);
-                    got.Add(Encoding.UTF8.GetString(buffer, 0, result.Count));
+
+                    using var message = new MemoryStream();
+
+                    WebSocketReceiveResult result;
+
+                    do
+                    {
+                        result = await Client.ReceiveAsync(buffer, timeout.Token);
+                        message.Write(buffer, 0, result.Count);
+                    }
+                    while (!result.EndOfMessage);
+
+                    if (result.MessageType == WebSocketMessageType.Close)
+                    {
+                        closed = $"{result.CloseStatus} {result.CloseStatusDescription}".Trim();
+                        break;
+                    }
+
+                    got.Add(Encoding.UTF8.GetString(message.ToArray()));
+
                 }
             }
             catch (OperationCanceledException)
             { }
-            catch (WebSocketException)
-            { }
+            catch (WebSocketException e)
+            {
+                closed = $"without a close frame: {e.Message}";
+            }
 
-            return [.. got];
+            return ([.. got], closed);
 
         }
 
