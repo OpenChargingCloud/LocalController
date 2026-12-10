@@ -105,7 +105,8 @@ namespace cloud.charging.open.LocalController.Tests
 
                         // A request of the controller's.
                         case 2:
-                            await Server.SendTextMessage(connection, new JArray(3, message[1], AnswerTo(message[2].Value<String>() ?? "")).ToString(Formatting.None));
+                            var action = message[2].Value<String>() ?? "";
+                            await Server.SendTextMessage(connection, new JArray(3, message[1], Answers?.Invoke(action) ?? AnswerTo(action)).ToString(Formatting.None));
                             break;
 
                         // An answer to one of this CSMS's own.
@@ -138,6 +139,12 @@ namespace cloud.charging.open.LocalController.Tests
                        _                   => new JObject()
 
                    };
+
+            /// <summary>
+            /// What it answers a request of the given action with where a test wants
+            /// more than the least - null to answer the least.
+            /// </summary>
+            public Func<String, JObject?>?  Answers  { get; set; }
 
             /// <summary>
             /// How many connections it has.

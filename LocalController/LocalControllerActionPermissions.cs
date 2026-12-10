@@ -78,6 +78,7 @@ namespace cloud.charging.open.LocalController
                    ActionPermission.Needs  ("InstallCertificate",    Edit(NodeResources.Certificates)),
                    ActionPermission.Needs  ("DeleteCertificate",     Edit(NodeResources.Certificates)),
                    ActionPermission.Needs  ("CertificateSigned",     Edit(NodeResources.Certificates)),
+                   ActionPermission.Needs  ("EnrollCertificate",     Edit(NodeResources.Certificates)),
 
                    // The line up to the CSMS: where it goes and what it proves itself with.
                    ActionPermission.Needs  ("SetNetworkProfile",     Edit(LocalControllerAccess.CSMS)),

@@ -373,6 +373,12 @@ namespace cloud.charging.open.LocalController
             // CSMS to read, and each key's start and end for it to write.
             AttachKeyPins(lc01);
 
+            // EnrollCertificate of a ServerCertificate: a server key of the
+            // station port the CSMS has this controller make, and its
+            // certificate by CertificateSigned (white paper "Certificate
+            // Enrollment over OCPP", section 6.2).
+            AttachEnrollment(lc01);
+
             // The cards of the stations are the CSMS's to decide on: sent on,
             // and not answered by the node's own list of stations.
             BuildAuthorization();

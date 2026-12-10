@@ -780,7 +780,16 @@ key is valid the port presents the one whose end passed last, with an error in
 the log each hour. The CSMS reads the pins and writes each key's start and end
 through `EVQICtrlr[TLSServer]` - `KeyValidFrom` and `KeyValidUntil` with the
 key pin as their instance; `ActiveKeyPin` is read-only - and is told of every
-change of the key presented that somebody made. Each page has
+change of the key presented that somebody made. The CSMS can also have the
+controller make a server key itself, with `EnrollCertificate` of a
+`ServerCertificate` for the listener `ocpp` (white paper "Certificate Enrollment
+over OCPP", section 6.2): the key is made at once with no start, so that its
+key pin is among those the CSMS reads before the stations need it; the
+controller asks for its certificate in `SignCertificate`, and the certificate
+`CertificateSigned` brings - a TLS server's, of that key - gives it the start
+and the end of the extension `server`, from when on it is presented where it
+is the newest key valid. A key that gets no certificate within seven days, or
+whose signing request the CSMS refuses, is taken away again. Each page has
 three tabs: by usage, every certificate once, and the upload, where
 certificates are pasted or files dropped and every one of them is kept as
 every kind ticked.
