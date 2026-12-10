@@ -381,6 +381,15 @@ namespace cloud.charging.open.LocalController
             // them: DNSClientController, ClockCtrlr, NTPController and theirs.
             deviceModelBridge.Configure(lc01);
 
+            // ResolveDNS from the stations below, over the station port:
+            // answered by "dns.ocppResolver", which is off unless switched on -
+            // from its zone, or asked of this controller's own name servers,
+            // its CSMS over the line up among them, under its own identity
+            // with the station in "via" - and refused over a connection this
+            // controller dialled itself (white paper "DNS over OCPP", sections
+            // 3.1, 5 and 5.4).
+            OCPPConnecting.ServeResolveDNS(lc01);
+
             // "this." and not for tidiness: the parameters of this constructor
             // shadow the properties of the same name, and the "Log" parameter
             // is null whenever the caller did not bring an event log of its own.
