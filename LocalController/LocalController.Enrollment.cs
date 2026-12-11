@@ -24,13 +24,17 @@ using Newtonsoft.Json.Linq;
 
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.PKI;
+using org.GraphDefined.Vanaheimr.Hermod.SunSpecModbusTLS.Common;
 
 using cloud.charging.open.protocols.WWCP.NetworkingNode;
+using cloud.charging.open.protocols.WWCP.Node;
 using cloud.charging.open.protocols.WWCP.Node.Certificates;
 
 using cloud.charging.open.protocols.OCPP;
 using cloud.charging.open.protocols.OCPP.Node;
 using cloud.charging.open.protocols.OCPP.Node.Serving;
+
+using cloud.charging.open.LocalController.Configuration;
 
 using OCPPv2_1    = cloud.charging.open.protocols.OCPPv2_1;
 using OCPPv2_1_LC = cloud.charging.open.protocols.OCPPv2_1.LocalController;
@@ -41,14 +45,22 @@ namespace cloud.charging.open.LocalController
 {
 
     /// <summary>
-    /// EnrollCertificate of a ServerCertificate (white paper "Certificate Enrollment
-    /// over OCPP", section 6.2): the CSMS has this controller make a server key for
-    /// its station port, and the controller asks for its certificate in
-    /// SignCertificate with the request id of the EnrollCertificate.
+    /// EnrollCertificate (white paper "Certificate Enrollment over OCPP", sections 6
+    /// and 7.2): the CSMS has this controller make a server key for its station port,
+    /// or the client certificate its meters are read with over Modbus/TLS, and the
+    /// controller asks for its certificate in SignCertificate with the request id of
+    /// the EnrollCertificate.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The key is made at once with no start, so that its key pin is among those
+    /// A ModbusTLSClientCertificate names the meters that take it by their ids, in
+    /// "meters" of the extension "modbus-tls": a local controller has no EVSEs. The
+    /// key waits among the store's signing requests; once its certificate has come
+    /// and is valid, the meters take it as their ReadIdentity, WriteIdentity, or both
+    /// (white paper "Secure Modbus", sections 9.4 and 9.7).
+    /// </para>
+    /// <para>
+    /// A server key is made at once with no start, so that its key pin is among those
     /// of the station port from the start (EVQICtrlr[TLSServer].KeyPins) and the
     /// CSMS can hand it to the stations before it is presented. Once CertificateSigned
     /// has brought its certificate, it takes the start and the end of the extension
@@ -70,12 +82,15 @@ namespace cloud.charging.open.LocalController
         #region Properties
 
         /// <summary>
-        /// The certificate types this controller makes keys for: server keys of
-        /// its station port.
+        /// The certificate types this controller makes keys for: the client
+        /// certificates of its meters, and server keys of its station port.
         /// </summary>
         public IReadOnlyList<String> EnrollableCertificateTypes { get; }
 
-            = [ CertificateEnrollment.ServerCertificate ];
+            = [
+                  CertificateEnrollment.ModbusTLSClientCertificate,
+                  CertificateEnrollment.ServerCertificate
+              ];
 
         /// <summary>
         /// The key algorithms this controller makes keys of: those of its
@@ -92,6 +107,7 @@ namespace cloud.charging.open.LocalController
             = [
                   CertificateEnrollment.KeyStorage,
                   CertificateEnrollment.KeyUsage,
+                  CertificateEnrollment.ModbusTLS,
                   CertificateEnrollment.Server
               ];
 
@@ -113,17 +129,20 @@ namespace cloud.charging.open.LocalController
         public Boolean UnderstandsExtension(String  CertificateType,
                                             String  Context)
 
-            => CertificateType == CertificateEnrollment.ServerCertificate &&
-               Context is CertificateEnrollment.KeyStorage
-                       or CertificateEnrollment.KeyUsage
-                       or CertificateEnrollment.Server;
+            => Context switch {
+                   CertificateEnrollment.KeyStorage  => EnrollableCertificateTypes.Contains(CertificateType),
+                   CertificateEnrollment.KeyUsage    => EnrollableCertificateTypes.Contains(CertificateType),
+                   CertificateEnrollment.ModbusTLS   => CertificateType == CertificateEnrollment.ModbusTLSClientCertificate,
+                   CertificateEnrollment.Server      => CertificateType == CertificateEnrollment.ServerCertificate,
+                   _                                 => false
+               };
 
         #endregion
 
         #region EnrollCertificateAsync(Ask, CancellationToken = default)
 
         /// <summary>
-        /// Make the server key a CSMS asks for, and have its signing request follow.
+        /// Make the key a CSMS asks for, and have its signing request follow.
         /// </summary>
         public Task<CertificateEnrollmentResult> EnrollCertificateAsync(CertificateEnrollmentAsk  Ask,
                                                                         CancellationToken         CancellationToken   = default)
@@ -141,15 +160,173 @@ namespace cloud.charging.open.LocalController
                 return Refused(CertificateEnrollment.NoSecureKeyStorage,
                                "This local controller has no secure element: its keys are kept in its certificate store.");
 
-            return Ask.CertificateType == CertificateEnrollment.ServerCertificate
-                       ? Task.FromResult(EnrollServerCertificate(Ask))
-                       : Refused(CertificateEnrollment.UnknownCertificateType,
-                                 $"This local controller enrolls no {Ask.CertificateType}: server keys of its station port alone.");
+            return Ask.CertificateType switch {
+                       CertificateEnrollment.ModbusTLSClientCertificate  => Task.FromResult(EnrollMeterCertificate (Ask)),
+                       CertificateEnrollment.ServerCertificate           => Task.FromResult(EnrollServerCertificate(Ask)),
+                       _                                                 => Refused(CertificateEnrollment.UnknownCertificateType,
+                                                                                    $"This local controller enrolls no {Ask.CertificateType}: " +
+                                                                                    "the client certificates of its meters and the server keys of its station port alone.")
+                   };
 
         }
 
         private static Task<CertificateEnrollmentResult> Refused(String ReasonCode, String Why)
             => Task.FromResult(CertificateEnrollmentResult.Reject(ReasonCode, Why));
+
+        #endregion
+
+
+        #region (private) EnrollMeterCertificate(Ask)
+
+        /// <summary>
+        /// A client certificate with a SunSpec role for the meters this controller
+        /// reads over Modbus/TLS (white paper "Secure Modbus", sections 9.4 and 9.7):
+        /// once its certificate comes, the meters the extension names by their ids
+        /// take it as their ReadIdentity, WriteIdentity, or both.
+        /// </summary>
+        private CertificateEnrollmentResult EnrollMeterCertificate(CertificateEnrollmentAsk Ask)
+        {
+
+            if (Ask.Extension(CertificateEnrollment.ModbusTLS) is not EnrollmentExtension modbus)
+                return CertificateEnrollmentResult.Reject(CertificateEnrollment.InvalidExtension,
+                                                          $"A ModbusTLSClientCertificate says its SunSpec role in the extension '{CertificateEnrollment.ModbusTLS}'.");
+
+            var role = modbus.Text("role");
+
+            // "ReadOnly" as the white paper's example writes it, "ReadOnlySunSpec"
+            // as the role extension does.
+            if (role is not null && !SunSpecRoles.IsMandatoryRole(role) && SunSpecRoles.IsMandatoryRole(role + "SunSpec"))
+                role += "SunSpec";
+
+            if (!SunSpecRoles.IsMandatoryRole(role))
+                return CertificateEnrollmentResult.Reject(CertificateEnrollment.InvalidExtension,
+                                                          $"'{role}' is none of the SunSpec roles a meter knows: {String.Join(", ", SunSpecRoles.AllMandatory)}.");
+
+            var use = modbus.Text("use") ?? "read";
+
+            if (use is not ("read" or "write" or "both"))
+                return CertificateEnrollmentResult.Reject(CertificateEnrollment.InvalidExtension,
+                                                          $"'{use}' is not what a meter uses an identity for: read, write or both.");
+
+            // A local controller has no EVSEs: an empty list of them says nothing.
+            if (modbus.Properties["evses"] is JToken evses &&
+                !(evses is JArray none && none.Count == 0))
+            {
+                return CertificateEnrollmentResult.Reject(CertificateEnrollment.InvalidExtension,
+                                                          "A local controller has no EVSEs: it names the meters that take the certificate by their ids, in 'meters'.");
+            }
+
+            if (modbus.Texts("meters") is not IReadOnlyList<String> ids)
+                return CertificateEnrollmentResult.Reject(CertificateEnrollment.InvalidExtension,
+                                                          "The meters of a ModbusTLSClientCertificate at a local controller are an array of their ids.");
+
+            var meters = new SortedSet<String>(StringComparer.Ordinal);
+
+            foreach (var id in ids)
+            {
+
+                if (metersFile.MeterOf(id) is not MeterConfiguration meter)
+                    return CertificateEnrollmentResult.Reject(CertificateEnrollment.InvalidExtension,
+                                                              $"This local controller reads no meter '{id}'.");
+
+                meters.Add(meter.Id);
+
+            }
+
+            if (!TryAlgorithm(Ask, out var algorithm, out var refused) ||
+                !TryKeyUsages(Ask, out var keyUsages, out var extendedKeyUsages, out refused))
+                return refused!;
+
+            if (Ask.Replaces is CertificateHash hash && IdentityOf(hash, CertificateKind.TLSIdentity) is null)
+                return CertificateEnrollmentResult.Reject(CertificateEnrollment.UnknownCertificate,
+                                                          $"This local controller has no TLS identity of serial number {hash.SerialNumber}.");
+
+            var target  = $"meters:{String.Join(",", meters)}:{use}";
+
+            if (!OCPPConnecting.Enrollments.CanTake(Ask.CertificateType, target))
+                return TooMany();
+
+            var subject = Ask.Subject is CertificateSubject asked && !asked.IsEmpty
+                              ? DistinguishedName(asked)
+                              : $"{lc01.Id}-meter";
+
+            if (!Certificates.TryCreateRequest(CertificateKind.TLSIdentity,
+                                               subject,
+                                               algorithm,
+                                               new CertificateRequestAsks(CSRTemplate.ModbusTLSId, role, keyUsages, extendedKeyUsages),
+                                               null,
+                                               $"Modbus/TLS {role} (EnrollCertificate {Ask.RequestId})",
+                                               out var request,
+                                               out var error,
+                                               out var notSaved))
+            {
+                return CertificateEnrollmentResult.Reject(notSaved ? "InternalError" : CertificateEnrollment.InvalidExtension,
+                                                          $"No key could be made for '{subject}': {error}");
+            }
+
+            if (!KeepWaiting(Ask, target, request.Id))
+            {
+                Certificates.TryRemoveRequest(request.Id, out _, out _);
+                return TooMany();
+            }
+
+            SendLater(Ask, () => SendSigningRequest(Ask, request.CSR));
+
+            Log.Notice($"The CSMS had this local controller make the key {request.Id} of a Modbus/TLS client certificate with the role {role} by EnrollCertificate {Ask.RequestId}" +
+                       (meters.Count > 0 ? $": the meters {String.Join(", ", meters)} take it to {use} once it comes." : "."),
+                       "ocpp", "certificates", "modbus", "security");
+
+            return CertificateEnrollmentResult.Accept(request.Id);
+
+        }
+
+        #endregion
+
+        #region (private) MetersTake(Pending, IdentityId, NotBefore)
+
+        /// <summary>
+        /// The meters a ModbusTLSClientCertificate names take its identity, once it
+        /// is valid, to read, to write, or both - each where it is still read.
+        /// </summary>
+        private async Task MetersTake(PendingEnrollment  Pending,
+                                      String             IdentityId,
+                                      DateTimeOffset     NotBefore)
+        {
+
+            var modbus = Pending.Ask.Extension(CertificateEnrollment.ModbusTLS);
+            var ids    = modbus?.Texts("meters") ?? [];
+            var use    = modbus?.Text("use") ?? "read";
+
+            if (ids.Count == 0)
+                return;
+
+            var wait = NotBefore - TimeProvider.GetUtcNow();
+
+            if (wait > TimeSpan.Zero)
+                await Task.Delay(wait, TimeProvider);
+
+            var values = new Dictionary<String, String>(StringComparer.OrdinalIgnoreCase);
+
+            if (use is "read"  or "both") values["ReadIdentity"]  = IdentityId;
+            if (use is "write" or "both") values["WriteIdentity"] = IdentityId;
+
+            var origin = ChangeOrigin.OCPP("CSMS");
+
+            foreach (var id in ids)
+            {
+
+                var (success, notTaken) = await SetMeterVariablesAsync(metersFile.MeterOf(id)?.Id ?? id, values, origin, CancellationToken.None);
+
+                if (success)
+                    Log.Notice($"The meter '{id}' {(use == "both" ? "reads and writes" : use + "s")} as '{IdentityId}', enrolled by EnrollCertificate {Pending.RequestId}.",
+                               "ocpp", "certificates", "modbus", "security");
+                else
+                    Log.Warning($"The meter '{id}' could not take the identity '{IdentityId}' enrolled by EnrollCertificate {Pending.RequestId}: {notTaken}",
+                                "ocpp", "certificates", "modbus", "security");
+
+            }
+
+        }
 
         #endregion
 
@@ -372,11 +549,18 @@ namespace cloud.charging.open.LocalController
         #region (private) ForgetEnrolledKey(Pending)
 
         /// <summary>
-        /// Let go of the server key of an enrollment that gets no certificate: the
-        /// key that waits with no start. One that has its start is kept.
+        /// Let go of the key of an enrollment that gets no certificate: its signing
+        /// request, or the server key that waits with no start. One that has its
+        /// start is kept.
         /// </summary>
         private void ForgetEnrolledKey(PendingEnrollment Pending)
         {
+
+            if (Pending.CertificateType != CertificateEnrollment.ServerCertificate)
+            {
+                Certificates.TryRemoveRequest(Pending.KeyId, out _, out _);
+                return;
+            }
 
             var key = Certificates.ServerKeys(StationListener).
                                    FirstOrDefault(one => one.Id == Pending.KeyId && one.HasNoStartYet);
@@ -393,8 +577,8 @@ namespace cloud.charging.open.LocalController
 
         /// <summary>
         /// CertificateSigned for the controller itself: taken where it brings the
-        /// certificate of a server key the CSMS had this controller make, and
-        /// rejected otherwise - this controller asks for no other certificate.
+        /// certificate of a key the CSMS had this controller make, and rejected
+        /// otherwise - this controller asks for no other certificate.
         /// </summary>
         private void AttachEnrollment(OCPPv2_1_LC.TestLocalControllerNode Node)
         {
@@ -415,9 +599,10 @@ namespace cloud.charging.open.LocalController
         #region (private) EnrolledCertificateSigned(Request, Pending)
 
         /// <summary>
-        /// CertificateSigned brings the certificate of a server key the CSMS had
-        /// this controller make: taken where it is for that key and says it is a
-        /// TLS server's, and put to use.
+        /// CertificateSigned brings the certificate of a key the CSMS had this
+        /// controller make: taken where it is for that key and carries what was
+        /// asked for - the SunSpec role of a meter's, serverAuth for a server
+        /// key's -, and put to use.
         /// </summary>
         private OCPPv2_1.CS.CertificateSignedResponse EnrolledCertificateSigned(OCPPv2_1.CSMS.CertificateSignedRequest  Request,
                                                                                  PendingEnrollment                       Pending)
@@ -441,6 +626,9 @@ namespace cloud.charging.open.LocalController
                 return Rejected("InvalidCertificate", "The certificate chain holds something that is no PEM encoded X.509 certificate.");
 
             var leaf = chain[0]!;
+
+            if (Pending.CertificateType == CertificateEnrollment.ModbusTLSClientCertificate)
+                return MeterCertificateSigned(Request, Pending, chain!, Rejected);
 
             if (!leaf.Extensions.OfType<X509EnhancedKeyUsageExtension>().Any(usage => usage.EnhancedKeyUsages.Cast<System.Security.Cryptography.Oid>().Any(oid => oid.Value == "1.3.6.1.5.5.7.3.1")))
                 return Rejected(CertificateEnrollment.MissingExtension,
@@ -470,6 +658,64 @@ namespace cloud.charging.open.LocalController
             if (warnings.Count > 0)
                 Log.Notice($"The certificate of the server key {Pending.KeyId} of EnrollCertificate {Pending.RequestId}: {String.Join(" ", warnings)}",
                            "ocpp", "certificates", "security");
+
+            return new OCPPv2_1.CS.CertificateSignedResponse(Request, OCPPv2_1.CertificateSignedStatus.Accepted);
+
+        }
+
+        /// <summary>
+        /// The certificate of a meter's key: with the SunSpec role asked for, and of
+        /// the key the request waits with - then the meters named take it.
+        /// </summary>
+        private OCPPv2_1.CS.CertificateSignedResponse MeterCertificateSigned(OCPPv2_1.CSMS.CertificateSignedRequest                       Request,
+                                                                             PendingEnrollment                                            Pending,
+                                                                             X509Certificate2[]                                           Chain,
+                                                                             Func<String, String, OCPPv2_1.CS.CertificateSignedResponse>  Rejected)
+        {
+
+            if (Pending.Ask.Extension(CertificateEnrollment.ModbusTLS)?.Text("role") is String asked)
+            {
+
+                var role = RoleExtractor.TryExtractRole(Chain[0]);
+
+                if (role != asked && role != asked + "SunSpec")
+                    return Rejected(CertificateEnrollment.MissingExtension,
+                                    $"The certificate carries {(role is null ? "no SunSpec role" : $"the SunSpec role {role}")}, and the role {asked} was asked for.");
+
+            }
+
+            if (!Certificates.TryAnswerRequest(String.Join("\n", Chain.Select(certificate => certificate.ExportCertificatePem())),
+                                               out var identity,
+                                               out var keyId,
+                                               out var warnings,
+                                               out var error,
+                                               out var notSaved))
+            {
+                return Rejected(notSaved ? "InternalError" : "InvalidCertificate", error ?? "The certificate was not taken.");
+            }
+
+            if (keyId != Pending.KeyId)
+                return Rejected("InvalidCertificate",
+                                $"The certificate is not that of the key {Pending.KeyId} the request {Pending.RequestId} waits with" +
+                                (keyId is not null ? $", but of the key {keyId}, which keeps it." : "."));
+
+            OCPPConnecting.Enrollments.Remove(Pending);
+
+            if (identity is null)
+            {
+                Log.Warning($"CertificateSigned brought the certificate of the key {keyId} enrolled by EnrollCertificate {Pending.RequestId}, which this local controller cannot show: {String.Join(" ", warnings)}",
+                            "ocpp", "certificates", "modbus", "security");
+                return new OCPPv2_1.CS.CertificateSignedResponse(Request, OCPPv2_1.CertificateSignedStatus.Accepted);
+            }
+
+            Log.Notice($"CertificateSigned brought the certificate of the key {keyId} enrolled by EnrollCertificate {Pending.RequestId}: the identity '{identity.Id}'" +
+                       (warnings.Count > 0 ? $" ({String.Join(" ", warnings)})" : "") + ".",
+                       "ocpp", "certificates", "modbus", "security");
+
+            var shown = identity.Id;
+            var from  = identity.NotBefore;
+
+            _ = Task.Run(() => MetersTake(Pending, shown, from), CancellationToken.None);
 
             return new OCPPv2_1.CS.CertificateSignedResponse(Request, OCPPv2_1.CertificateSignedStatus.Accepted);
 

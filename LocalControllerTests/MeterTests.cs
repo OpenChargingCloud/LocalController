@@ -97,6 +97,48 @@ namespace cloud.charging.open.LocalController.Tests
 
         }
 
+        /// <summary>
+        /// Take the PKI of a bench away again: its directory, and on Windows the
+        /// CAs the meter's TLS context put into the user's intermediate store.
+        /// </summary>
+        public static void ForgetThePKI(String PKI)
+        {
+
+            // The meter's TLS context puts the CAs of this PKI into the user's
+            // intermediate store, as Windows does for a chain it cannot build
+            // by itself; a new PKI has new ones, so they are taken out again.
+            if (OperatingSystem.IsWindows())
+            {
+
+                var theirs = new HashSet<String>(StringComparer.OrdinalIgnoreCase);
+
+                foreach (var fileName in new[] { "ca.crt", "issuing-device-ca.crt", "issuing-clients-ca.crt" })
+                    if (File.Exists(Path.Combine(PKI, fileName)))
+                    {
+                        using var authority = X509CertificateLoader.LoadCertificateFromFile(Path.Combine(PKI, fileName));
+                        theirs.Add(authority.Thumbprint);
+                    }
+
+                try
+                {
+
+                    using var store = new X509Store(StoreName.CertificateAuthority, StoreLocation.CurrentUser);
+                    store.Open(OpenFlags.ReadWrite);
+
+                    foreach (var kept in store.Certificates)
+                        if (theirs.Contains(kept.Thumbprint))
+                            store.Remove(kept);
+
+                }
+                catch
+                { }
+
+            }
+
+            TestControllers.Remove(PKI);
+
+        }
+
         public async ValueTask DisposeAsync()
         {
 
@@ -151,38 +193,7 @@ namespace cloud.charging.open.LocalController.Tests
             if (meter is not null)
                 await meter.DisposeAsync();
 
-            // The meter's TLS context puts the CAs of this PKI into the user's
-            // intermediate store, as Windows does for a chain it cannot build
-            // by itself; a new PKI has new ones, so they are taken out again.
-            if (OperatingSystem.IsWindows())
-            {
-
-                var theirs = new HashSet<String>(StringComparer.OrdinalIgnoreCase);
-
-                foreach (var fileName in new[] { "ca.crt", "issuing-device-ca.crt", "issuing-clients-ca.crt" })
-                    if (File.Exists(Path.Combine(pki, fileName)))
-                    {
-                        using var authority = X509CertificateLoader.LoadCertificateFromFile(Path.Combine(pki, fileName));
-                        theirs.Add(authority.Thumbprint);
-                    }
-
-                try
-                {
-
-                    using var store = new X509Store(StoreName.CertificateAuthority, StoreLocation.CurrentUser);
-                    store.Open(OpenFlags.ReadWrite);
-
-                    foreach (var kept in store.Certificates)
-                        if (theirs.Contains(kept.Thumbprint))
-                            store.Remove(kept);
-
-                }
-                catch
-                { }
-
-            }
-
-            TestControllers.Remove(pki);
+            MeterOnTheBench.ForgetThePKI(pki);
 
         }
 
