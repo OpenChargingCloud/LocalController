@@ -53,6 +53,8 @@ startNode({
             nodeMenu.dns,
             nodeMenu.nts,
             nodeMenu.ssh,
+            nodeMenu.sshPeers,
+            nodeMenu.fileServers,
             { path: '/configuration/csms',                      label: 'CSMS connection',     icon: 'fa-satellite-dish',    permission: [ 'csms:read' ]         },
             // The lines up to the CSMS and, on a tab of the same page, what
             // they sign in with: read by whoever may read the CSMS section.
