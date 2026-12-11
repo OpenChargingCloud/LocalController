@@ -13,6 +13,7 @@ import { ocppServerPage }         from '@ocpp/pages/ocppServer';
 import { stationLoginsPage }      from '@ocpp/pages/stationLogins';
 import { clientTrustPage }        from '@ocpp/pages/clientTrust';
 import { statePage }              from './pages/state';
+import { metersPage }             from './pages/meters';
 
 import { sshKeysSection }         from '@ocpp/sshKeys';
 import { connectionsPage }        from '@ocpp/pages/connections';
@@ -65,6 +66,8 @@ startNode({
             { path: '/configuration/ocpp-server',              label: 'Charging stations',   icon: 'fa-charging-station',  permission: [ 'stations:read' ]     },
             { path: '/configuration/ocpp-server/logins',        label: 'WebSocket logins',    icon: 'fa-users-gear',        permission: [ 'stations:read' ]     },
             { path: '/configuration/ocpp-server/trust',         label: 'Accepted chains',     icon: 'fa-user-shield',       permission: [ 'certificates:read' ] },
+            // The meters it reads over Modbus/TLS, by their ids.
+            { path: '/configuration/meters',                    label: 'Meters',              icon: 'fa-gauge',             permission: [ 'meters:read' ]       },
             { path: '/configuration/commissioning',             label: 'Commissioning',       icon: 'fa-screwdriver-wrench', permission: [ 'commissioning:read' ] }
         ]),
         { path: '/state', label: 'State', icon: 'fa-heart-pulse', permission: [ 'state:read' ] },
@@ -122,6 +125,7 @@ startNode({
         '/configuration/ocpp-server/certificates':  movedTo('/configuration/server-identities', 'Server identities'),
         '/configuration/ocpp-server/trust':         clientTrustPage,
         '/configuration/commissioning':             commissioningPage,
+        '/configuration/meters':                    metersPage,
 
         '/state':                                   statePage
 

@@ -8,8 +8,17 @@ import { nodeAPI,
          type NodeMe,
          type NodeResource,
          type NodeStatus,
-         type Operation }  from '@node/api/client';
+         type Operation,
+         type KnownServer,
+         type PinKeys,
+         type ServerJudgement,
+         type ServerPins }  from '@node/api/client';
 import { connectionsAPI }    from '@ocpp/api/connections';
+import type { MeterIdentity,
+              MeterPurpose,
+              MeterState,
+              ModbusAnswer,
+              ModbusQueryAnswer }  from '@node/meters';
 import { stationServerAPI }  from '@ocpp/api/stationServer';
 
 
@@ -30,6 +39,8 @@ export * from '@node/api/client';
 // else in the modules above.
 export * from '@ocpp/api/connections';
 
+export type * from '@node/meters';
+
 
 /**
  * What a role may be allowed to touch on this local controller: what every
@@ -39,7 +50,7 @@ export * from '@ocpp/api/connections';
  */
 export type Resource = NodeResource
                      | 'log' | 'node' | 'reset' | 'reset-immediate' | 'state' | 'firmware' | 'signatures'
-                     | 'csms' | 'stations' | 'openadr' | 'commissioning';
+                     | 'csms' | 'stations' | 'openadr' | 'meters' | 'commissioning';
 
 /** What somebody signed in to this local controller may do: an operation on a resource, written "dns:edit". */
 export type Permission = `${Resource}:${Operation}`;
@@ -178,6 +189,96 @@ export interface ControllerState {
     timestamp:  string;
 }
 
+/**
+ * How one meter of this controller is configured to be read, by its id, and
+ * what it was last believed with (white paper "Secure Modbus", section 9.7).
+ */
+export interface MeterLink {
+    id:          string;
+    /** Always: a meter not read is no entry. */
+    read:        boolean;
+    host:        string | null;
+    port:        number | null;
+    unit:        number | null;
+    /** How the node's judgements name it: "10.0.0.5:802". */
+    server:      string | null;
+    /** The ids of the identities shown to it to read and to write; null for the least that may read, and for writing nothing. */
+    identities:  { read: string | null; write: string | null };
+    /** What it is read for: "gridConnection" is what the grid operator's reports are told of. */
+    purpose:     MeterPurpose;
+    /** How many seconds its last reading counts without a new one; null for the controller's own. */
+    readingTimeout:  number | null;
+    heldTo:      ServerPins | null;
+    judgement:   ServerJudgement | null;
+    known:       KnownServer | null;
+}
+
+/** The meters page's: each meter, and the identities a meter can be shown. */
+export interface MetersConfiguration {
+    meters:      MeterLink[];
+    identities:  MeterIdentity[];
+    /** What a TLS root of the store is for, where it vouches for meters alone. */
+    usage:       string;
+    /** Where a meter does not say: its port, its unit, and how many seconds its last reading counts. */
+    defaults:    { port: number; unit: number; readingTimeout: number };
+    /** The most meters a controller reads. */
+    maxMeters:   number;
+    running:     boolean;
+    file:        string;
+}
+
+/** A meter added or changed; a blank host takes it out. */
+export interface MeterUpdate extends PinKeys {
+    id:            string;
+    host:          string;
+    port:          number | null;
+    unit:          number | null;
+    identities:    { read: string | null; write: string | null };
+    /** Left out, it stays as it is. */
+    purpose?:      MeterPurpose;
+    /** Seconds from 1 to 3600, or null for the controller's own; left out, it stays as it is. */
+    readingTimeout?:  number | null;
+    pinsAsShown?:  PinKeys;
+}
+
+/** How a meter stands, by its id. */
+export interface MeterStatus extends MeterState {
+    id:  string;
+}
+
+/** Every meter that is to be read, with the time at the controller where it was asked. */
+export interface MeterStates {
+    timestamp?:  string;
+    meters:      MeterStatus[];
+}
+
+/** One Modbus request, as the Modbus client asks it, of a meter by its id. */
+export interface ModbusAsk {
+    meter:     string;
+    /** 3 and 4 read, 6 and 16 write. */
+    function:  number;
+    address:   number;
+    count?:    number;
+    value?:    number;
+    values?:   number[];
+}
+
+/**
+ * One QueryModbus (white paper "QueryModbus"): a request asked as the
+ * controller talks to the meter, or signed in otherwise - with another TLS
+ * identity of the store, with an ephemeral certificate or key, or with
+ * nothing -, and over a WebSocket or SSH on a connection of its own.
+ */
+export interface ModbusQueryAsk extends ModbusAsk {
+    identity?:       string;
+    credentials?:    'Configured' | 'Ephemeral' | 'None';
+    newConnection?:  boolean;
+    unit?:           number;
+    /** Seconds, for opening the connection and for the exchange, each: 1 to 60. */
+    timeout?:        number;
+}
+
+
 /** The routes every node has, typed with what a local controller says its own of them are. */
 const node = nodeAPI<{ me: Me; status: Status; configuration: Configuration; kind: CertificateKind; store: CertificateStore }>();
 
@@ -199,6 +300,24 @@ export const api = {
         save:         (update: CSMSUpdate) =>
                           request<CSMSConfiguration>('PUT', '/configuration/csms', update)
 
+    },
+
+    /**
+     * The meters this controller reads, by their ids: how each is read, how
+     * each stands, and one Modbus request asked of one by hand.
+     */
+    meters: {
+        get:     ()                      => request<MetersConfiguration>('GET', '/configuration/meters'),
+        /** A meter added, changed or - without a host - taken out; the controller reads it so at once. */
+        save:    (update: MeterUpdate)   => request<MetersConfiguration>('PUT', '/configuration/meters', update, 30_000),
+        states:  ()                      => request<MeterStates>('GET', '/status/meters'),
+        /** As the controller signs in, on a connection of its own. */
+        ask:     (ask: ModbusAsk)        => request<ModbusAnswer>('POST', '/meters/modbus', ask, 30_000),
+        /**
+         * A QueryModbus: signed in as asked. Where nothing was sent the
+         * controller answers 404, 409, 403 or 400 with the reason in the body.
+         */
+        query:   (ask: ModbusQueryAsk)   => request<ModbusQueryAnswer>('POST', '/meters/modbus', ask, 130_000)
     },
 
     // The lines up to the CSMS and what they sign in with - api.connections

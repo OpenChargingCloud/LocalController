@@ -98,6 +98,9 @@ namespace cloud.charging.open.LocalController
             // And the grid operator's VTN; see LCHTTPAPI.OpenADR.cs.
             RegisterOpenADRRoutes();
 
+            // And the meters it reads; see LCHTTPAPI.Meters.cs.
+            RegisterMeterRoutes();
+
             // And what is going on, apart from all of it; see LCHTTPAPI.State.cs.
             RegisterStateRoutes();
 

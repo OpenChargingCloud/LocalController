@@ -91,7 +91,8 @@ namespace cloud.charging.open.LocalController
         /// up to the CSMS: "csms", as SetNetworkProfile. OCPPServerController is
         /// the port the charging stations connect to, StationLoginController and
         /// StationLoginGroupController who may sign in there: "stations", as
-        /// their page.
+        /// their page. ModbusTLSClientController is how a meter is read:
+        /// "meters", as its page.
         /// </remarks>
         private static String ResourceOfComponent(String Component)
 
@@ -101,6 +102,7 @@ namespace cloud.charging.open.LocalController
                    "OCPPServerController"         => LocalControllerAccess.Stations,
                    "StationLoginController"       => LocalControllerAccess.Stations,
                    "StationLoginGroupController"  => LocalControllerAccess.Stations,
+                   "ModbusTLSClientController"    => LocalControllerAccess.Meters,
                    _                      => protocols.WWCP.SignaturePolicy.DefaultResourceOfComponent(Component)
                };
 

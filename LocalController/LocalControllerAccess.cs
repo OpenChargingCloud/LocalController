@@ -82,6 +82,17 @@ namespace cloud.charging.open.LocalController
         public const String  OpenADR   = "openadr";
 
         /// <summary>
+        /// The meters this controller reads (white paper "Secure Modbus",
+        /// section 9.7): read, how each is read and what it measures; edited,
+        /// a meter added, changed or taken out; run, a register written by
+        /// hand. The administrators', unless the file gives it to a role: the
+        /// meter at the grid connection point is what load management and the
+        /// grid operator's reports will be told, so pointing it elsewhere is
+        /// commissioning, not day-to-day operation.
+        /// </summary>
+        public const String  Meters    = "meters";
+
+        /// <summary>
         /// Commissioning over SSH, a tool speaking OCPP to this controller on
         /// its own SSH server: read, whether it is served and where; edited,
         /// switched on or off; run, the tool let in. The administrators',
@@ -91,9 +102,9 @@ namespace cloud.charging.open.LocalController
         public const String  Commissioning  = cloud.charging.open.protocols.OCPP.Node.OCPPServingNode.CommissioningResource;
 
         /// <summary>
-        /// All four.
+        /// All five.
         /// </summary>
-        public static readonly IReadOnlyList<String>  Resources = [ CSMS, Stations, OpenADR, Commissioning ];
+        public static readonly IReadOnlyList<String>  Resources = [ CSMS, Stations, OpenADR, Meters, Commissioning ];
 
         #endregion
 

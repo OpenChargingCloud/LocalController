@@ -661,6 +661,10 @@ namespace cloud.charging.open.LocalController
 
                     TakeLimits(limits);
 
+                    // Which of them ask for what the grid connection draws;
+                    // see LocalController.OpenADRMeasured.cs.
+                    WatchTheMeasuredReports(parsed);
+
                     #region One report on every event, once
 
                     foreach (var gridEvent in parsed)
@@ -700,6 +704,10 @@ namespace cloud.charging.open.LocalController
                     }
 
                     #endregion
+
+                    // And what the grid connection drew, where an interval
+                    // asked for is over.
+                    await SendTheMeasuredReports(client, CancellationToken).ConfigureAwait(false);
 
                     if (openADRProblem is not null)
                     {

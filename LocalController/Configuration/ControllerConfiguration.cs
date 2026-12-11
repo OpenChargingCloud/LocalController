@@ -53,10 +53,12 @@ namespace cloud.charging.open.LocalController.Configuration
     /// <param name="OCPPServer">The server the charging stations below it connect to.</param>
     /// <param name="CSMS">The charging station management system above it, and how it is connected to.</param>
     /// <param name="OpenADR">The OpenADR 3 VTN of the grid operator it is connected behind, and how it is asked for limits.</param>
+    /// <param name="Meters">The meters it reads, each by its id.</param>
     public sealed record ControllerConfiguration(OCPPConfiguration?        OCPP         = null,
                                                  WebSocketServerConfiguration?  OCPPServer   = null,
                                                  CSMSConfiguration?        CSMS         = null,
-                                                 OpenADRConfiguration?     OpenADR      = null)
+                                                 OpenADRConfiguration?     OpenADR      = null,
+                                                 MetersConfiguration?      Meters       = null)
     {
 
         #region Properties
@@ -65,7 +67,7 @@ namespace cloud.charging.open.LocalController.Configuration
         /// Whether this document says anything at all.
         /// </summary>
         public Boolean IsEmpty
-            => OCPP is null && OCPPServer is null && CSMS is null && OpenADR is null;
+            => OCPP is null && OCPPServer is null && CSMS is null && OpenADR is null && Meters is null;
 
         #endregion
 
@@ -175,7 +177,17 @@ namespace cloud.charging.open.LocalController.Configuration
 
             #endregion
 
-            Configuration = new ControllerConfiguration(ocpp, ocppServer, csms, openADR);
+            #region Meters
+
+            MetersConfiguration? meters = null;
+
+            if (JSON[MetersConfiguration.SectionName] is JToken metersToken && metersToken.Type != JTokenType.Null &&
+                !MetersConfiguration.TryParse(metersToken, out meters, out Error))
+                return false;
+
+            #endregion
+
+            Configuration = new ControllerConfiguration(ocpp, ocppServer, csms, openADR, meters);
             return true;
 
         }
@@ -204,6 +216,9 @@ namespace cloud.charging.open.LocalController.Configuration
             if (OpenADR is not null)
                 json.Add(OpenADRConfiguration.SectionName, OpenADR.ToJSON());
 
+            if (Meters is not null)
+                json.Add(MetersConfiguration.SectionName, Meters.ToJSON());
+
             return json;
 
         }
@@ -220,7 +235,8 @@ namespace cloud.charging.open.LocalController.Configuration
                          new[] {
                              OCPP       is not null ? OCPP.ToString()        : null,
                              OCPPServer is not null ? OCPPServer.ToString()  : null,
-                             OpenADR    is not null ? OpenADR.ToString()     : null
+                             OpenADR    is not null ? OpenADR.ToString()     : null,
+                             Meters     is not null ? Meters.ToString()      : null
                          }.Where(section => section is not null));
 
         #endregion

@@ -212,7 +212,7 @@ namespace cloud.charging.open.LocalController.Tests
                 Assert.That(lc.Roles,             Is.EqualTo(new[] { "viewer", "support", "cpo", WWCPNode.AdminRole.ToString() }));
                 Assert.That(lc.Access.Resources,  Is.EqualTo(new[] { "configuration", "dns", "nts", "certificates", "ssh", "log",
                                                                      "node", "reset", "reset-immediate", "state", "firmware", "signatures",
-                                                                     "csms", "stations", "openadr", "commissioning" }));
+                                                                     "csms", "stations", "openadr", "meters", "commissioning" }));
             });
 
         }
@@ -239,6 +239,8 @@ namespace cloud.charging.open.LocalController.Tests
         [TestCase("viewer",       "stations:edit",       false)]
         [TestCase("viewer",       "openadr:read",        true)]
         [TestCase("viewer",       "openadr:edit",        false)]
+        [TestCase("viewer",       "meters:read",         true)]
+        [TestCase("viewer",       "meters:edit",         false)]
         [TestCase("viewer",       "certificates:edit",   false)]
         [TestCase("viewer",       "certificates:run",    false)]
 
@@ -250,6 +252,9 @@ namespace cloud.charging.open.LocalController.Tests
         [TestCase("cpo",          "csms:edit",           true)]
         [TestCase("cpo",          "stations:edit",       true)]
         [TestCase("cpo",          "openadr:edit",        true)]
+        [TestCase("cpo",          "meters:read",         true)]
+        [TestCase("cpo",          "meters:edit",         false)]
+        [TestCase("cpo",          "meters:run",          false)]
         [TestCase("cpo",          "certificates:edit",   false)]
         [TestCase("cpo",          "certificates:run",    true)]
         [TestCase("cpo",          "configuration:edit",  false)]
@@ -423,6 +428,10 @@ namespace cloud.charging.open.LocalController.Tests
         [TestCase("PUT",     "api/v1/configuration/openADR/credentials",                 "openadr:edit")]
         [TestCase("DELETE",  "api/v1/configuration/openADR/credentials",                 "openadr:edit")]
         [TestCase("POST",    "api/v1/configuration/openADR/poll",                        "openadr:run")]
+        [TestCase("GET",     "api/v1/configuration/meters",                              "meters:read")]
+        [TestCase("PUT",     "api/v1/configuration/meters",                              "meters:edit")]
+        [TestCase("GET",     "api/v1/status/meters",                                     "meters:read")]
+        [TestCase("POST",    "api/v1/meters/modbus",                                     "meters:read")]
         [TestCase("GET",     "api/v1/configuration/ocpp-server",                         "stations:read")]
         [TestCase("PUT",     "api/v1/configuration/ocpp-server",                         "stations:edit")]
         [TestCase("GET",     "api/v1/configuration/ocpp-server/logins",                "stations:read")]
@@ -465,7 +474,7 @@ namespace cloud.charging.open.LocalController.Tests
 
             foreach (var resource in new[] { "configuration", "dns", "nts", "certificates", "ssh", "log",
                                                "node", "reset", "reset-immediate", "state", "firmware", "signatures",
-                                               "csms", "stations", "openadr", "commissioning" })
+                                               "csms", "stations", "openadr", "meters", "commissioning" })
                 foreach (var operation in new[] { "read", "edit", "run" })
                     roles.Add($"r-{resource}-{operation}", new JArray($"{resource}:{operation}"));
 

@@ -419,6 +419,13 @@ namespace cloud.charging.open.LocalController
             // the page lists them - "stations" as well.
             AttachStationLoginControllers(lc01);
 
+            // ModbusTLSClientController: an instance per meter this controller
+            // reads, by its id (white paper "Secure Modbus", section 9.7) -
+            // "meters", see ResourceOfComponent. Attached again whenever a
+            // meter is added or taken out; see LocalController.Meters.cs.
+            metersFile = configuration.Meters ?? MetersConfiguration.Empty;
+            AttachTheMeterComponents(lc01);
+
             // And the line upwards. Nothing is connected yet either, for the
             // same reason: Start() does.
             BuildCSMSConnection(configuration.CSMS);
@@ -484,6 +491,10 @@ namespace cloud.charging.open.LocalController
 
             Log.Info($"The JSON API is at {APIURL}v1/status", "web", "http");
 
+            // Each in a loop of its own: a meter that does not answer holds up
+            // nothing either.
+            StartReadingTheMeters();
+
             // Asked in the background, so that a grid operator that does not
             // answer holds up nothing - neither the start nor the CSMS.
             StartOpenADR();
@@ -515,6 +526,8 @@ namespace cloud.charging.open.LocalController
         {
 
             await StopOpenADR();
+
+            await StopReadingTheMeters();
 
             await DisconnectCSMS();
 
