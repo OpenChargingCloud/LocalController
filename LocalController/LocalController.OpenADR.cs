@@ -101,6 +101,9 @@ namespace cloud.charging.open.LocalController
         private DateTimeOffset?                    lastPollAt;
         private DateTimeOffset?                    lastReadAt;
         private String?                            openADRProblem;
+        // The events the VTN listed last that could not be read, as a problem;
+        // kept beside the one above, which a VTN that is down takes over.
+        private String?                            openADRUnreadable;
         private Boolean                            venSignedIn;
 
         // The ends of the JSON messages of OpenADR of the connections to grid
@@ -619,6 +622,9 @@ namespace cloud.charging.open.LocalController
         /// Ask the VTN now: sign in where needed, read the events meant for this
         /// controller, keep their limits, and report on the ones not reported
         /// on yet. Answers what went wrong, or null.
+        /// An event that could not be read is something that went wrong, too: a
+        /// limit it has does not hold here, and nobody else would say so. The
+        /// other events are read and reported on all the same.
         /// </summary>
         public async Task<String?> PollOpenADR(CancellationToken CancellationToken = default)
         {
@@ -657,7 +663,7 @@ namespace cloud.charging.open.LocalController
                     venSignedIn     = true;
                     lastReadAt      = TimeProvider.GetUtcNow();
 
-                    var (limits, parsed) = LimitsOf(events);
+                    var (limits, parsed, unreadable) = LimitsOf(events);
 
                     TakeLimits(limits);
 
@@ -709,13 +715,18 @@ namespace cloud.charging.open.LocalController
                     // asked for is over.
                     await SendTheMeasuredReports(client, CancellationToken).ConfigureAwait(false);
 
-                    if (openADRProblem is not null)
-                    {
-                        openADRProblem = null;
+                    if (openADRProblem is not null && openADRProblem != openADRUnreadable)
                         Log.Notice($"The OpenADR VTN at {client.VTNURL} answers again.", "openadr");
-                    }
 
-                    return null;
+                    if (openADRUnreadable is not null && unreadable.Count == 0)
+                        Log.Notice($"Every event of the OpenADR VTN at {client.VTNURL} could be read again.", "openadr");
+
+                    // Each was logged when it was first seen; as a problem they
+                    // are said for as long as the VTN lists them.
+                    openADRUnreadable  = UnreadableProblem(unreadable, client.VTNURL);
+                    openADRProblem     = openADRUnreadable;
+
+                    return openADRProblem;
 
                 }
                 catch (OperationCanceledException) when (CancellationToken.IsCancellationRequested)
@@ -759,26 +770,30 @@ namespace cloud.charging.open.LocalController
         #region (private) LimitsOf(Events)
 
         /// <summary>
-        /// The limits of the events as the VTN listed them, and the events that
-        /// could be read at all.
+        /// The limits of the events as the VTN listed them, the events that
+        /// could be read at all, and what was wrong with each of the others.
         /// </summary>
-        private (List<GridLimit> Limits, List<Event> Events) LimitsOf(IEnumerable<JObject> Events)
+        private (List<GridLimit> Limits, List<Event> Events, List<String> Unreadable) LimitsOf(IEnumerable<JObject> Events)
         {
 
-            var limits  = new List<GridLimit>();
-            var parsed  = new List<Event>();
+            var limits      = new List<GridLimit>();
+            var parsed      = new List<Event>();
+            var unreadable  = new List<String>();
 
             foreach (var json in Events)
             {
 
                 if (!Event.TryParse(json, out var gridEvent, out var error))
                 {
-                    LogOnce($"An event of the OpenADR VTN could not be read, and was passed over: {error}");
+                    var which = json["id"] is JValue { Value: String id } ? $"'{id}'" : "without an identification";
+                    unreadable.Add($"{which}: {error}");
+                    LogOnce($"The event {which} of the OpenADR VTN could not be read, and was passed over: {error}");
                     continue;
                 }
 
                 if (gridEvent.Id is null)
                 {
+                    unreadable.Add("without an identification");
                     LogOnce("An event of the OpenADR VTN without an identification was passed over.");
                     continue;
                 }
@@ -791,7 +806,7 @@ namespace cloud.charging.open.LocalController
 
             }
 
-            return (limits, parsed);
+            return (limits, parsed, unreadable);
 
             void LogOnce(String Problem)
             {
@@ -805,6 +820,28 @@ namespace cloud.charging.open.LocalController
         }
 
         private readonly HashSet<String> passedOver = [];
+
+        #endregion
+
+        #region (private, static) UnreadableProblem(Unreadable, VTNURL)
+
+        /// <summary>
+        /// The events that could not be read, as one problem - the first few of
+        /// them by name - or null where there is none.
+        /// </summary>
+        private static String? UnreadableProblem(IReadOnlyList<String> Unreadable, Uri VTNURL)
+        {
+
+            const Int32 named = 3;
+
+            if (Unreadable.Count == 0)
+                return null;
+
+            return $"{Unreadable.Count} event(s) of the OpenADR VTN at {VTNURL} could not be read, and a limit in them does not hold here: " +
+                   String.Join("; ", Unreadable.Take(named)) +
+                   (Unreadable.Count > named ? $"; and {Unreadable.Count - named} more." : "");
+
+        }
 
         #endregion
 
@@ -973,9 +1010,10 @@ namespace cloud.charging.open.LocalController
             await StopOpenADR().ConfigureAwait(false);
 
             // The limits of another VTN, or of another VEN, are not this one's.
-            openADRSettings  = wanted;
-            gridLimits       = sameVTN && wanted.Enabled == true ? gridLimits : [];
-            openADRProblem   = null;
+            openADRSettings    = wanted;
+            gridLimits         = sameVTN && wanted.Enabled == true ? gridLimits : [];
+            openADRProblem     = null;
+            openADRUnreadable  = null;
 
             Log.Info($"The OpenADR VTN connection is {wanted} now.", "openadr", "config");
 
@@ -1002,7 +1040,8 @@ namespace cloud.charging.open.LocalController
 
             await StopOpenADR().ConfigureAwait(false);
 
-            openADRProblem = null;
+            openADRProblem     = null;
+            openADRUnreadable  = null;
 
             StartOpenADR();
 

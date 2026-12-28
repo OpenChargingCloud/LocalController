@@ -1,0 +1,68 @@
+# The reference VTN of OpenADR 3.1, OpenLEADR's openleadr-rs, for the interop
+# tests of this local controller: LocalControllerTests/OpenLEADRTests.cs.
+#
+#   docker compose up --detach --wait
+#   docker compose down
+#
+# For tests only: it listens on the loopback alone, keeps its database in
+# memory, and its secrets are written down here.
+#
+# Pinned by digest, so that a red test is a change of ours and not of theirs.
+name: openleadr-interop
+
+services:
+
+  db:
+    image: docker.io/library/postgres:18-alpine
+    environment:
+      POSTGRES_USER: openadr
+      POSTGRES_DB: openadr
+      POSTGRES_PASSWORD: openadr
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      # Over TCP: the server that runs while the image sets itself up listens
+      # on its socket only, and would be taken for the real one.
+      test: [ "CMD", "pg_isready", "-h", "127.0.0.1", "-U", "openadr" ]
+      interval: 1s
+      timeout: 5s
+      retries: 60
+
+  vtn:
+    image: ghcr.io/openleadr/openleadr-rs:v0.2.9@sha256:a57bb03f91ea660185b3fc4bd3fd9f8b45079c4edd745396e1adfea745366890
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${OPENLEADR_PORT:-13000}:3000"
+    environment:
+      RUST_LOG: ${OPENLEADR_LOG:-info}
+      DATABASE_URL: postgres://openadr:openadr@db:5432/openadr
+      OAUTH_TYPE: INTERNAL
+      OAUTH_TOKEN_URL: http://127.0.0.1:${OPENLEADR_PORT:-13000}/auth/token
+      OAUTH_BASE64_SECRET: aW50ZXJvcC10ZXN0cy1vbmx5LW5vdC1hLXNlY3JldC0wMQ==
+    healthcheck:
+      test: [ "CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/health" ]
+      interval: 1s
+      timeout: 5s
+      retries: 60
+
+  # The VTN makes its tables when it starts, but no user: this adds the one the
+  # tests sign in as to make everything else. It then stays, healthy, so that
+  # "up --wait" waits for it.
+  seed:
+    image: docker.io/library/postgres:18-alpine
+    depends_on:
+      vtn:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: openadr
+    volumes:
+      - ./seed.sql:/seed.sql:ro
+    entrypoint: [ "sh", "-c", "psql -h db -U openadr -v ON_ERROR_STOP=1 -f /seed.sql && touch /tmp/seeded && exec sleep infinity" ]
+    init: true
+    healthcheck:
+      test: [ "CMD", "test", "-f", "/tmp/seeded" ]
+      interval: 1s
+      timeout: 5s
+      retries: 60

@@ -597,8 +597,8 @@ namespace cloud.charging.open.LocalController.Tests
 
         /// <summary>
         /// An event as OpenADR 3.0.1 wrote it - its targets valuesMaps - is no
-        /// event of 3.1: passed over, and not reported on; one of 3.1 beside it
-        /// is read.
+        /// event of 3.1: passed over, said to be a problem, and not reported on;
+        /// one of 3.1 beside it is read.
         /// </summary>
         [Test]
         public async Task OpenADR31_AnEventOf301IsPassedOver()
@@ -619,15 +619,115 @@ namespace cloud.charging.open.LocalController.Tests
 
             vtn.Send(GridLimit.ImportCapacityLimit, 23, start, TimeSpan.FromMinutes(30));
 
-            var lc = await AController();
-
-            Assert.That(await lc.PollOpenADR(), Is.Null);
+            var lc       = await AController();
+            var problem  = await lc.PollOpenADR();
 
             Assert.Multiple(() => {
+                Assert.That(problem,                                                                Does.Contain("'of-3.0.1'").And.Contain("could not be read"));
                 Assert.That(lc.ImportLimitNow?.KW,                                                  Is.EqualTo(23), "the event of 3.0.1 was read");
                 Assert.That(vtn.Reports.Select(report => report.Value<String>("eventID")),         Does.Not.Contain("of-3.0.1"));
                 Assert.That(vtn.Reports,                                                            Has.Count.EqualTo(1));
             });
+
+        }
+
+        #endregion
+
+        #region AnEventThatCannotBeReadIsAProblemUntilItIsGone()
+
+        /// <summary>
+        /// An event that cannot be read may be a limit that does not hold here:
+        /// a problem at every poll that lists it, logged once - and none any more
+        /// when the VTN stops listing it. The limit beside it holds, and is
+        /// reported on.
+        /// </summary>
+        [Test]
+        public async Task AnEventThatCannotBeReadIsAProblemUntilItIsGone()
+        {
+
+            vtn.Add(Unreadable("broken-one"));
+
+            var limit   = vtn.Send(GridLimit.ImportCapacityLimit, 23, DateTimeOffset.UtcNow.AddMinutes(-1), TimeSpan.FromMinutes(30));
+
+            var lc      = await AController();
+            var first   = await lc.PollOpenADR();
+            var second  = await lc.PollOpenADR();
+
+            Assert.Multiple(() => {
+                Assert.That(first,                                                          Does.Contain("1 event(s)").And.Contain("'broken-one'").And.Contain("could not be read"));
+                Assert.That(second,                                                         Is.EqualTo(first), "said at the first poll alone");
+                Assert.That(lc.OpenADRLastProblem,                                          Is.EqualTo(first));
+                Assert.That(lc.OpenADRJSON()["state"]?.Value<String>("lastProblem"),        Is.EqualTo(first));
+                Assert.That(lc.OpenADRSignedIn,                                             Is.True, "the VTN did answer");
+                Assert.That(lc.ImportLimitNow?.KW,                                          Is.EqualTo(23));
+                Assert.That(vtn.Reports.Select(report => report.Value<String>("eventID")),  Is.EqualTo(new[] { limit }));
+                Assert.That(Logged("'broken-one'"),                                         Is.EqualTo(1), "not logged once");
+            });
+
+            vtn.Withdraw("broken-one");
+
+            Assert.That(await lc.PollOpenADR(), Is.Null);
+
+            Assert.Multiple(() => {
+                Assert.That(lc.OpenADRLastProblem,              Is.Null);
+                Assert.That(lc.ImportLimitNow?.KW,              Is.EqualTo(23));
+                Assert.That(Logged("could be read again"),      Is.EqualTo(1));
+                Assert.That(Logged("answers again"),            Is.Zero, "it had answered all along");
+            });
+
+            Int32 Logged(String Text)
+                => lc.Log.Recent(500).Count(entry => entry.Message.Contains(Text));
+
+        }
+
+        /// <summary>
+        /// Of many events that cannot be read, the problem names the first
+        /// three, and says how many there are - one without an identification
+        /// is counted, too.
+        /// </summary>
+        [Test]
+        public async Task ManyEventsThatCannotBeReadAreOneProblem()
+        {
+
+            vtn.Add(Unreadable(null));
+
+            for (var i = 1; i <= 4; i++)
+                vtn.Add(Unreadable($"broken-{i}"));
+
+            var lc       = await AController();
+            var problem  = await lc.PollOpenADR();
+
+            Assert.Multiple(() => {
+                Assert.That(problem,        Does.Contain("5 event(s)").And.Contain("without an identification").And.Contain("and 2 more"));
+                Assert.That(problem,        Does.Contain("'broken-1'").And.Contain("'broken-2'").And.Not.Contain("'broken-3'"));
+                Assert.That(lc.GridLimits,  Is.Empty);
+                Assert.That(vtn.Reports,    Is.Empty);
+            });
+
+        }
+
+        /// <summary>
+        /// A limit for this VEN whose payload descriptor says that it is one of
+        /// a report, which makes the whole event unreadable.
+        /// </summary>
+        private static JObject Unreadable(String? Id)
+        {
+
+            var json = JObject.Parse($$"""
+                {
+                    "objectType":          "EVENT",
+                    "programID":           "{{FakeVTN.ProgramID}}",
+                    "targets":             [ "ven:{{VENName}}" ],
+                    "payloadDescriptors":  [ { "objectType": "REPORT_PAYLOAD_DESCRIPTOR", "payloadType": "IMPORT_CAPACITY_LIMIT", "units": "KW" } ],
+                    "intervalPeriod":      { "start": "{{DateTimeOffset.UtcNow.AddMinutes(-1):o}}", "duration": "PT30M" },
+                    "intervals":           [ { "id": 0, "payloads": [ { "type": "IMPORT_CAPACITY_LIMIT", "values": [ 5 ] } ] } ]
+                }
+                """);
+
+            if (Id is not null)
+                json["id"] = Id;
+
+            return json;
 
         }
 
