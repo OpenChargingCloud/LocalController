@@ -341,10 +341,16 @@ stations. On every event the controller sends one report, saying what it took
 from it; which ones it has reported on is asked of the VTN after a start, so
 none is reported on twice. The VTN's certificate is judged as the CSMS's is. A
 VTN that cannot be reached is said once, and the limits read last stay until
-they are over. There is no page for it yet: `GET`/`PUT
+they are over. An event that could not be read is passed over, and is the
+connection's `lastProblem` for as long as the VTN lists it: a limit in it does
+not hold here. There is no page for it yet: `GET`/`PUT
 /api/v1/configuration/openADR`, `PUT`/`DELETE .../openADR/credentials` with
 `{ "clientSecret" }`, and `POST .../openADR/poll` - `openadr:read`,
 `openadr:edit` and `openadr:run`.
+
+How it gets on with openleadr-rs, the reference implementation of OpenADR 3.1,
+is tested against one in Docker, and only when asked to: see
+`interop/openleadr-rs/README.md`.
 
 
 ## Running it
