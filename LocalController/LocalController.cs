@@ -376,8 +376,9 @@ namespace cloud.charging.open.LocalController
             // EnrollCertificate of a ServerCertificate: a server key of the
             // station port the CSMS has this controller make, and its
             // certificate by CertificateSigned (white paper "Certificate
-            // Enrollment over OCPP", section 6.2).
-            AttachEnrollment(lc01);
+            // Enrollment over OCPP", section 6.2). And that of any other key
+            // this controller made, the one it shows its CSMS among them.
+            lc01.OnCertificateSignedByOwner = CertificateSigned;
 
             // The cards of the stations are the CSMS's to decide on: sent on,
             // and not answered by the node's own list of stations.
@@ -506,6 +507,11 @@ namespace cloud.charging.open.LocalController
             // fatal.
             await ConnectCSMS();
 
+            // A line may stand for longer than the certificate it was made with is
+            // good for - see OCPPServingNode.NameServerCertificates.cs of
+            // WWCP_OCPP_Node.
+            StartLookingAtCertificates();
+
         }
 
         #endregion
@@ -524,6 +530,8 @@ namespace cloud.charging.open.LocalController
         /// </remarks>
         protected override async Task OnStopping()
         {
+
+            StopLookingAtCertificates();
 
             await StopOpenADR();
 

@@ -269,7 +269,24 @@ stands, the primary's registration, is `RegistrationJSON()` - `{"2.1":
 for each of its two nodes. A CSMS of WWCP_OCPP knows a controller that
 registers by the mark of its login, or by the connection it connects over, and
 does not take it for a charging station: it installs no station roots on it and
-renews no certificate of it.
+renews no certificate of it - the controller asks for that itself.
+
+**Its certificate, renewed.** Where the certificate the controller shows its CSMS runs
+out within thirty days, it makes a new key and asks for the next one over OCPP 2.1, in
+`SignCertificate` as a `LocalControllerCertificate` - looked at when a line comes up and
+once an hour while it stands, asked for once a day at most (white paper "Certificate
+Enrollment over OCPP", section 6.5). The CSMS brings it in `CertificateSigned`; the line
+that is up stays up, and shows the new one from its next connect on. A line that names a
+certificate names the new one then, and where it is the one `clientCertificate` of the
+`csms` section names for the lines that name none, that does. Where a CSMS does not let
+the new one in, its line goes back to the one before. A CSMS that knows no such type
+refuses it: the controller keeps what it has, says so in its log, and asks for no
+`ChargingStationCertificate` instead. No node below the controller is asked to sign, and a
+CSMS that wants another certificate before has the controller make its key with
+`EnrollCertificate`. A certificate that only name servers over TLS are shown is renewed
+and enrolled likewise, as a `DNSClientCertificate`. The code is WWCP_OCPP_Node's
+`OCPPServingNode.OwnCertificate.cs` and `OCPPServingNode.NameServerCertificates.cs`,
+which a charging station runs as well, and `LocalController.OwnCertificate.cs` here.
 
 The charging stations may speak OCPP over SSH as well, where `ssh` in the
 `webSocketServer` section says so - `"ssh": { "enabled": true }`, switched off
