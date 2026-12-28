@@ -525,7 +525,19 @@ namespace cloud.charging.open.LocalController
                 return false;
             }
 
+            var shownBefore = csmsSettings.ChosenClientCertificate;
+
             csmsSettings = wanted;
+
+            // A line that names no certificate shows another one now: one that is
+            // up stays up, and is made with it when it is made next. Without this,
+            // its client would come back by itself with the one it was made with.
+            if (!String.Equals(shownBefore, wanted.ChosenClientCertificate, StringComparison.OrdinalIgnoreCase))
+                foreach (var line in Connections.Connections.Where(line => line.IsSecure     &&
+                                                                           !line.IsSSH       &&
+                                                                           !line.Inbound     &&
+                                                                           line.CertificateId is null))
+                    Connections.ConnectAgain(line.Id, AtTheNextConnect: true);
 
             // Over TLS or not any more: TLSClientController follows.
             OCPPConnecting.FollowTLSClientComponents(lc01);

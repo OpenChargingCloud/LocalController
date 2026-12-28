@@ -47,9 +47,10 @@ namespace cloud.charging.open.LocalController
     /// <summary>
     /// EnrollCertificate (white paper "Certificate Enrollment over OCPP", sections 6
     /// and 7.2): the CSMS has this controller make a server key for its station port,
-    /// or the client certificate its meters are read with over Modbus/TLS, and the
-    /// controller asks for its certificate in SignCertificate with the request id of
-    /// the EnrollCertificate.
+    /// the client certificate its meters are read with over Modbus/TLS, the one it
+    /// shows its CSMS, or the one its name servers are shown, and the controller asks
+    /// for its certificate in SignCertificate with the request id of the
+    /// EnrollCertificate.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -75,6 +76,13 @@ namespace cloud.charging.open.LocalController
     /// of <see cref="OCPPConnecting.Enrollments"/>. This controller speaks OCPP 2.1
     /// alone upwards: its signing requests go over that.
     /// </para>
+    /// <para>
+    /// The LocalControllerCertificate it shows its CSMS and the DNSClientCertificate its
+    /// name servers are shown are enrolled as every node enrolls them - see
+    /// OCPPServingNode.Enrollment.cs and OCPPServingNode.NameServerCertificates.cs of
+    /// WWCP_OCPP_Node -, and asked for by the controller itself as well before they run
+    /// out - see LocalController.OwnCertificate.cs.
+    /// </para>
     /// </remarks>
     public partial class LocalController : ICertificateEnrollmentNode
     {
@@ -83,13 +91,16 @@ namespace cloud.charging.open.LocalController
 
         /// <summary>
         /// The certificate types this controller makes keys for: the client
-        /// certificates of its meters, and server keys of its station port.
+        /// certificates it shows its CSMS, its meters and its name servers, and server
+        /// keys of its station port.
         /// </summary>
         public IReadOnlyList<String> EnrollableCertificateTypes { get; }
 
             = [
+                  CertificateEnrollment.LocalControllerCertificate,
                   CertificateEnrollment.ModbusTLSClientCertificate,
-                  CertificateEnrollment.ServerCertificate
+                  CertificateEnrollment.ServerCertificate,
+                  CertificateEnrollment.DNSClientCertificate
               ];
 
         /// <summary>
@@ -108,14 +119,9 @@ namespace cloud.charging.open.LocalController
                   CertificateEnrollment.KeyStorage,
                   CertificateEnrollment.KeyUsage,
                   CertificateEnrollment.ModbusTLS,
-                  CertificateEnrollment.Server
+                  CertificateEnrollment.Server,
+                  CertificateEnrollment.NameServer
               ];
-
-        /// <summary>
-        /// How long after its EnrollCertificate was answered the signing request
-        /// goes out: long enough for the answer to be on its way first.
-        /// </summary>
-        internal TimeSpan SigningRequestFollowsAfter { get; set; } = TimeSpan.FromMilliseconds(250);
 
         #endregion
 
@@ -134,6 +140,7 @@ namespace cloud.charging.open.LocalController
                    CertificateEnrollment.KeyUsage    => EnrollableCertificateTypes.Contains(CertificateType),
                    CertificateEnrollment.ModbusTLS   => CertificateType == CertificateEnrollment.ModbusTLSClientCertificate,
                    CertificateEnrollment.Server      => CertificateType == CertificateEnrollment.ServerCertificate,
+                   CertificateEnrollment.NameServer  => CertificateType == CertificateEnrollment.DNSClientCertificate,
                    _                                 => false
                };
 
@@ -161,11 +168,12 @@ namespace cloud.charging.open.LocalController
                                "This local controller has no secure element: its keys are kept in its certificate store.");
 
             return Ask.CertificateType switch {
-                       CertificateEnrollment.ModbusTLSClientCertificate  => Task.FromResult(EnrollMeterCertificate (Ask)),
-                       CertificateEnrollment.ServerCertificate           => Task.FromResult(EnrollServerCertificate(Ask)),
+                       CertificateEnrollment.LocalControllerCertificate  => Task.FromResult(EnrollItsOwnCertificate    (Ask)),
+                       CertificateEnrollment.ModbusTLSClientCertificate  => Task.FromResult(EnrollMeterCertificate     (Ask)),
+                       CertificateEnrollment.ServerCertificate           => Task.FromResult(EnrollServerCertificate    (Ask)),
+                       CertificateEnrollment.DNSClientCertificate        => Task.FromResult(EnrollNameServerCertificate(Ask)),
                        _                                                 => Refused(CertificateEnrollment.UnknownCertificateType,
-                                                                                    $"This local controller enrolls no {Ask.CertificateType}: " +
-                                                                                    "the client certificates of its meters and the server keys of its station port alone.")
+                                                                                    $"This local controller enrolls no {Ask.CertificateType}.")
                    };
 
         }
@@ -546,19 +554,19 @@ namespace cloud.charging.open.LocalController
 
         #endregion
 
-        #region (private) ForgetEnrolledKey(Pending)
+        #region (protected override) ForgetEnrolledKey(Pending)
 
         /// <summary>
         /// Let go of the key of an enrollment that gets no certificate: its signing
         /// request, or the server key that waits with no start. One that has its
         /// start is kept.
         /// </summary>
-        private void ForgetEnrolledKey(PendingEnrollment Pending)
+        protected override void ForgetEnrolledKey(PendingEnrollment Pending)
         {
 
             if (Pending.CertificateType != CertificateEnrollment.ServerCertificate)
             {
-                Certificates.TryRemoveRequest(Pending.KeyId, out _, out _);
+                base.ForgetEnrolledKey(Pending);
                 return;
             }
 
@@ -573,39 +581,16 @@ namespace cloud.charging.open.LocalController
         #endregion
 
 
-        #region (private) AttachEnrollment(Node)
-
-        /// <summary>
-        /// CertificateSigned for the controller itself: taken where it brings the
-        /// certificate of a key the CSMS had this controller make, and rejected
-        /// otherwise - this controller asks for no other certificate.
-        /// </summary>
-        private void AttachEnrollment(OCPPv2_1_LC.TestLocalControllerNode Node)
-        {
-
-            Node.OnCertificateSignedByOwner = (request, cancellationToken) =>
-
-                Task.FromResult<OCPPv2_1.CS.CertificateSignedResponse?>(
-                    request.SignCertificateRequestId is Int32 requestId &&
-                    OCPPConnecting.Enrollments.TryGet(requestId, out var pending)
-                        ? EnrolledCertificateSigned(request, pending)
-                        : null
-                );
-
-        }
-
-        #endregion
-
-        #region (private) EnrolledCertificateSigned(Request, Pending)
+        #region (protected override) EnrolledCertificateSigned(Request, Pending)
 
         /// <summary>
         /// CertificateSigned brings the certificate of a key the CSMS had this
         /// controller make: taken where it is for that key and carries what was
         /// asked for - the SunSpec role of a meter's, serverAuth for a server
-        /// key's -, and put to use.
+        /// key's, clientAuth for a name server's -, and put to use.
         /// </summary>
-        private OCPPv2_1.CS.CertificateSignedResponse EnrolledCertificateSigned(OCPPv2_1.CSMS.CertificateSignedRequest  Request,
-                                                                                 PendingEnrollment                       Pending)
+        protected override OCPPv2_1.CS.CertificateSignedResponse EnrolledCertificateSigned(OCPPv2_1.CSMS.CertificateSignedRequest  Request,
+                                                                                           PendingEnrollment                       Pending)
         {
 
             OCPPv2_1.CS.CertificateSignedResponse Rejected(String ReasonCode, String Why)
@@ -629,6 +614,9 @@ namespace cloud.charging.open.LocalController
 
             if (Pending.CertificateType == CertificateEnrollment.ModbusTLSClientCertificate)
                 return MeterCertificateSigned(Request, Pending, chain!, Rejected);
+
+            if (Pending.CertificateType == CertificateEnrollment.DNSClientCertificate)
+                return NameServerCertificateEnrolled(Request, Pending, chain!, Rejected);
 
             if (!leaf.Extensions.OfType<X509EnhancedKeyUsageExtension>().Any(usage => usage.EnhancedKeyUsages.Cast<System.Security.Cryptography.Oid>().Any(oid => oid.Value == "1.3.6.1.5.5.7.3.1")))
                 return Rejected(CertificateEnrollment.MissingExtension,
@@ -721,230 +709,53 @@ namespace cloud.charging.open.LocalController
 
         }
 
-        #endregion
-
-
-        #region (private) SendSigningRequest(Ask, CSR)
-
         /// <summary>
-        /// SignCertificate with the request id and the type of the EnrollCertificate,
-        /// up to the CSMS over OCPP 2.1. Null where the CSMS took it, otherwise what
-        /// it said.
+        /// The certificate of a key for name servers: a TLS client's, and of the key the
+        /// request waits with - then the name servers it is for are shown it.
         /// </summary>
-        private async Task<String?> SendSigningRequest(CertificateEnrollmentAsk  Ask,
-                                                       String                    CSR)
+        private OCPPv2_1.CS.CertificateSignedResponse NameServerCertificateEnrolled(OCPPv2_1.CSMS.CertificateSignedRequest                       Request,
+                                                                                    PendingEnrollment                                            Pending,
+                                                                                    X509Certificate2[]                                           Chain,
+                                                                                    Func<String, String, OCPPv2_1.CS.CertificateSignedResponse>  Rejected)
         {
 
-            var response = await lc01.OCPP.OUT.SignCertificate(
-                                     new OCPPv2_1.CS.SignCertificateRequest(
-                                         SourceRouting.To(NetworkingNode_Id.CSMS),
-                                         Ask.RequestId,
-                                         CSR,
-                                         OCPPv2_1.CertificateSigningUse.Parse(Ask.CertificateType)
-                                     )
-                                 );
+            if (IsNoTLSClients(Chain[0]))
+                return Rejected(CertificateEnrollment.MissingExtension,
+                                $"The certificate does not say it is a TLS client's (clientAuth), and a {Pending.CertificateType} was asked for.");
 
-            return response.Status == OCPPv2_1.GenericStatus.Accepted
-                       ? null
-                       : $"{OCPPv2_1.GenericStatusExtensions.AsText(response.Status)}{(response.StatusInfo is not null ? $" ({response.StatusInfo.ReasonCode})" : "")}";
-
-        }
-
-        #endregion
-
-        #region (private) SendLater(Ask, Send)
-
-        /// <summary>
-        /// Send the signing request of an enrolled key a moment after the answer
-        /// went out - and let go of the key where the CSMS does not take it.
-        /// </summary>
-        private void SendLater(CertificateEnrollmentAsk  Ask,
-                               Func<Task<String?>>       Send)
-        {
-
-            _ = Task.Run(async () => {
-
-                    await Task.Delay(SigningRequestFollowsAfter, TimeProvider);
-
-                    String? said;
-
-                    try
-                    {
-                        said = await Send();
-                    }
-                    catch (Exception e)
-                    {
-                        said = e.Message;
-                    }
-
-                    if (said is null)
-                        return;
-
-                    if (OCPPConnecting.Enrollments.TryTake(Ask.RequestId, out var pending))
-                        ForgetEnrolledKey(pending);
-
-                    Log.Warning($"The signing request of the {Ask.CertificateType} of EnrollCertificate {Ask.RequestId} was not taken: {said}. The key made for it is gone again.",
-                                "ocpp", "certificates", "security");
-
-                }, CancellationToken.None);
-
-        }
-
-        #endregion
-
-        #region (private) KeepWaiting(Ask, Target, KeyId) / TooMany() / LetGoOfExpiredEnrollments()
-
-        /// <summary>
-        /// Keep the key waiting for its certificate - in place of one that waits for
-        /// the same - and let go of what is no longer waited for.
-        /// </summary>
-        private Boolean KeepWaiting(CertificateEnrollmentAsk  Ask,
-                                    String                    Target,
-                                    String                    KeyId)
-        {
-
-            if (!OCPPConnecting.Enrollments.TryAdd(new PendingEnrollment(Ask.RequestId,
-                                                                         Ask.CertificateType,
-                                                                         Target,
-                                                                         KeyId,
-                                                                         Ask,
-                                                                         TimeProvider.GetUtcNow()),
-                                                   out var replaced,
-                                                   out var expired))
+            if (!Certificates.TryAnswerRequest(String.Join("\n", Chain.Select(certificate => certificate.ExportCertificatePem())),
+                                               out var identity,
+                                               out var keyId,
+                                               out var warnings,
+                                               out var error,
+                                               out var notSaved))
             {
-                return false;
+                return Rejected(notSaved ? "InternalError" : "InvalidCertificate", error ?? "The certificate was not taken.");
             }
 
-            foreach (var gone in expired.Append(replaced).OfType<PendingEnrollment>())
-                LetGoOf(gone);
+            if (keyId != Pending.KeyId)
+                return Rejected("InvalidCertificate",
+                                $"The certificate is not that of the key {Pending.KeyId} the request {Pending.RequestId} waits with" +
+                                (keyId is not null ? $", but of the key {keyId}, which keeps it." : "."));
 
-            return true;
+            OCPPConnecting.Enrollments.Remove(Pending);
 
-        }
-
-        private static CertificateEnrollmentResult TooMany()
-
-            => CertificateEnrollmentResult.Reject(CertificateEnrollment.TooManyPendingRequests,
-                                                  $"This local controller keeps {CertificateEnrollment.MaxPendingEnrollments} keys waiting for their certificates already.");
-
-        private void LetGoOfExpiredEnrollments()
-        {
-            foreach (var gone in OCPPConnecting.Enrollments.Expire())
-                LetGoOf(gone);
-        }
-
-        private void LetGoOf(PendingEnrollment Gone)
-        {
-
-            ForgetEnrolledKey(Gone);
-
-            Log.Info($"The key {Gone.KeyId} of EnrollCertificate {Gone.RequestId} no longer waits for its certificate.", "ocpp", "certificates", "security");
-
-        }
-
-        #endregion
-
-        #region (private) TryAlgorithm(Ask, ...) / TryKeyUsages(Ask, ...) / KeyAlgorithmOf(Identity)
-
-        private static Boolean TryAlgorithm(CertificateEnrollmentAsk          Ask,
-                                            out String?                       Algorithm,
-                                            out CertificateEnrollmentResult?  Refused)
-        {
-
-            Algorithm  = null;
-            Refused    = null;
-
-            if (Ask.KeyAlgorithm is null)
-                return true;
-
-            if (KeyAlgorithm.Find(Ask.KeyAlgorithm) is not KeyAlgorithm found)
+            if (identity is null)
             {
-                Refused = CertificateEnrollmentResult.Reject(CertificateEnrollment.KeyAlgorithmNotSupported,
-                                                             $"This local controller makes no key '{Ask.KeyAlgorithm}': {String.Join(", ", KeyAlgorithm.All.Select(one => one.Id))}.");
-                return false;
+                Log.Warning($"CertificateSigned brought the certificate of the key {keyId} enrolled by EnrollCertificate {Pending.RequestId}, which this local controller cannot show: {String.Join(" ", warnings)}",
+                            "ocpp", "certificates", "dns", "security");
+                return new OCPPv2_1.CS.CertificateSignedResponse(Request, OCPPv2_1.CertificateSignedStatus.Accepted);
             }
 
-            Algorithm = found.Id;
-            return true;
+            Log.Notice($"CertificateSigned brought the certificate of the key {keyId} enrolled by EnrollCertificate {Pending.RequestId}: the identity '{identity.Id}'" +
+                       (warnings.Count > 0 ? $" ({String.Join(" ", warnings)})" : "") + ".",
+                       "ocpp", "certificates", "dns", "security");
+
+            NameServersTake(Pending, identity);
+
+            return new OCPPv2_1.CS.CertificateSignedResponse(Request, OCPPv2_1.CertificateSignedStatus.Accepted);
 
         }
-
-        private static Boolean TryKeyUsages(CertificateEnrollmentAsk          Ask,
-                                            out IReadOnlyList<String>?        KeyUsages,
-                                            out IReadOnlyList<String>?        ExtendedKeyUsages,
-                                            out CertificateEnrollmentResult?  Refused)
-        {
-
-            KeyUsages          = null;
-            ExtendedKeyUsages  = null;
-            Refused            = null;
-
-            if (Ask.Extension(CertificateEnrollment.KeyUsage) is not EnrollmentExtension usage)
-                return true;
-
-            KeyUsages          = usage.Texts("keyUsages");
-            ExtendedKeyUsages  = usage.Texts("extendedKeyUsages");
-
-            if (KeyUsages is null || ExtendedKeyUsages is null)
-            {
-                Refused = CertificateEnrollmentResult.Reject(CertificateEnrollment.InvalidExtension,
-                                                             "The key usages and extended key usages are arrays of texts.");
-                return false;
-            }
-
-            return true;
-
-        }
-
-        private static String? KeyAlgorithmOf(CertificateEntry Identity)
-
-            => KeyAlgorithm.All.FirstOrDefault(algorithm => algorithm.Name.StartsWith(Identity.KeyAlgorithm, StringComparison.OrdinalIgnoreCase))?.Id;
-
-        #endregion
-
-        #region (private) IdentityOf(Hash, Kind)
-
-        /// <summary>
-        /// The identity of the given kind a certificate hash names: by its serial
-        /// number, which is unique per issuer.
-        /// </summary>
-        private CertificateEntry? IdentityOf(CertificateHash  Hash,
-                                             CertificateKind  Kind)
-        {
-
-            static String Plain(String Hex)
-                => Hex.Replace(":", "").TrimStart('0').ToUpperInvariant();
-
-            return Certificates.ByKind(Kind).
-                                FirstOrDefault(entry => Plain(entry.SerialNumber) == Plain(Hash.SerialNumber));
-
-        }
-
-        #endregion
-
-        #region (private static) DistinguishedName(Subject)
-
-        /// <summary>
-        /// The distinguished name of the given attributes, as the store reads one.
-        /// </summary>
-        private static String DistinguishedName(CertificateSubject Subject)
-
-            => String.Join(", ", Parts(Subject));
-
-        private static IEnumerable<String> Parts(CertificateSubject Subject)
-        {
-            if (Subject.CommonName             is String cn) yield return $"CN={Escaped(cn)}";
-            if (Subject.OrganizationalUnitName is String ou) yield return $"OU={Escaped(ou)}";
-            if (Subject.OrganizationName       is String o)  yield return $"O={Escaped(o)}";
-            if (Subject.CountryName            is String c)  yield return $"C={Escaped(c)}";
-            if (Subject.SerialNumber           is String sn) yield return $"SERIALNUMBER={Escaped(sn)}";
-        }
-
-        private static String Escaped(String Text)
-
-            => String.Concat(Text.Select(character => character is ',' or '+' or '"' or '\\' or '<' or '>' or ';' or '='
-                                                         ? "\\" + character
-                                                         : character.ToString()));
 
         #endregion
 

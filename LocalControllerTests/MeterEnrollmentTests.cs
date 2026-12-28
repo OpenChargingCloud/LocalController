@@ -550,7 +550,7 @@ namespace cloud.charging.open.LocalController.Tests
             var extensions  = await Read("EnrollmentExtensions");
 
             Assert.Multiple(() => {
-                Assert.That(types?.Split(','),       Is.EquivalentTo(new[] { "ModbusTLSClientCertificate", "ServerCertificate" }));
+                Assert.That(types?.Split(','),       Is.EquivalentTo(new[] { "LocalControllerCertificate", "ModbusTLSClientCertificate", "ServerCertificate", "DNSClientCertificate" }));
                 Assert.That(extensions?.Split(','),  Does.Contain(CertificateEnrollment.ModbusTLS).And.Contain(CertificateEnrollment.Server));
             });
 

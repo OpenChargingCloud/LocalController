@@ -45,6 +45,23 @@ namespace cloud.charging.open.LocalController
 
         #endregion
 
+        #region (protected override) ConnectionIsUp(Connection)
+
+        /// <summary>
+        /// A connection is up: a certificate due is renewed once its CSMS can be asked -
+        /// see LocalController.OwnCertificate.cs -, and registered as every node registers.
+        /// </summary>
+        protected override void ConnectionIsUp(cloud.charging.open.protocols.WWCP.Node.Connections.ConnectionEntry Connection)
+        {
+
+            _ = RenewCertificatesIfDue(Connection);
+
+            base.ConnectionIsUp(Connection);
+
+        }
+
+        #endregion
+
     }
 
 }
