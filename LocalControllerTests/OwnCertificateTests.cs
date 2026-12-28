@@ -440,7 +440,31 @@ namespace cloud.charging.open.LocalController.Tests
             => Assert.That(controller.TryUpdateCSMSConfiguration(new JObject(new JProperty("clientCertificate", CertificateId)), out var error), Is.True, error);
 
         private String? Default
-            => (JObject.Parse(File.ReadAllText(controller.ConfigFile.Path))["csms"] as JObject)?["clientCertificate"]?.Value<String>();
+            => (JObject.Parse(ConfigurationText())["csms"] as JObject)?["clientCertificate"]?.Value<String>();
+
+        /// <summary>
+        /// The configuration file as it is now. On Windows it cannot be opened in the moment
+        /// the controller puts a new one in its place, so it is tried again for a while.
+        /// </summary>
+        private String ConfigurationText()
+        {
+
+            var until = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5);
+
+            while (true)
+            {
+                try
+                {
+                    return File.ReadAllText(controller.ConfigFile.Path);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException &&
+                                          DateTimeOffset.UtcNow < until)
+                {
+                    Thread.Sleep(20);
+                }
+            }
+
+        }
 
         private String? NamedBy(String Connection)
             => controller.Connections.CopyOf(Connection)?.CertificateId;
