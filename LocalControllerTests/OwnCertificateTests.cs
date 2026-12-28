@@ -265,6 +265,8 @@ namespace cloud.charging.open.LocalController.Tests
             foreach (var certificate in certificates)
                 certificate.Dispose();
 
+            ca.Dispose();
+
             disposing.   Clear();
             certificates.Clear();
 
@@ -288,8 +290,6 @@ namespace cloud.charging.open.LocalController.Tests
             request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
 
             var made       = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow.AddYears(5));
-
-            certificates.Add(made);
 
             return made;
 
