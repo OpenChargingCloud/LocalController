@@ -30,6 +30,7 @@ using OCPPv1_6 = cloud.charging.open.protocols.OCPPv1_6;
 using OCPPv2_1 = cloud.charging.open.protocols.OCPPv2_1;
 
 using cloud.charging.open.protocols.WWCP;
+using cloud.charging.open.protocols.WWCP.Node;
 using cloud.charging.open.protocols.WWCP.NetworkingNode;
 using cloud.charging.open.protocols.WWCP.Node.Certificates;
 
@@ -128,6 +129,18 @@ namespace cloud.charging.open.LocalController
                               NodeNoun,
                               OCPPConnecting.Rules
                           );
+
+            // What is held back for a CSMS that is not connected - the parts of
+            // a charging session the station was told are taken, and so does not
+            // send again -: beside the connections, and so kept over a restart.
+            // For its owner alone, as it says who charged where and when, and
+            // with which card.
+            HeldBackDirectory = System.IO.Path.Combine(directory, HeldBackMessages.DefaultDirectoryName);
+
+            OwnerOnly.Directory(
+                HeldBackDirectory,
+                problem => Log.Warning(problem, "ocpp", "forwarding", "security")
+            );
 
             keyPinning       = NewKeyPinning();
             OCPPConnecting.MakeTLSClientSource();

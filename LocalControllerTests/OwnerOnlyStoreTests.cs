@@ -33,10 +33,11 @@ namespace cloud.charging.open.LocalController.Tests
 {
 
     /// <summary>
-    /// The two stores of the charging station server - the keys its port
-    /// presents, and the chains it accepts from charging stations - kept from
-    /// every account but the one the controller runs under, as the node keeps
-    /// its accounts, its logs and its own certificates.
+    /// The stores of the charging station server - the keys its port presents,
+    /// the chains it accepts from charging stations, and what the stations sent
+    /// while the CSMS was not connected - kept from every account but the one
+    /// the controller runs under, as the node keeps its accounts, its logs and
+    /// its own certificates.
     /// </summary>
     /// <remarks>
     /// A key read by somebody else is somebody else's server; a chain added by
@@ -53,10 +54,12 @@ namespace cloud.charging.open.LocalController.Tests
 
         /// <summary>
         /// The node's certificate store, which holds what the station port
-        /// presents - its keys among it - and the chains the port accepts.
+        /// presents - its keys among it -, the chains the port accepts, and
+        /// what is held back for a CSMS that is not connected.
         /// </summary>
         private static readonly String[] Stores = [ CertificatesConfiguration.DefaultDirectory,
-                                                    ClientTrustStore.DefaultDirectoryName ];
+                                                    ClientTrustStore.DefaultDirectoryName,
+                                                    HeldBackMessages.DefaultDirectoryName ];
 
         #endregion
 
@@ -79,8 +82,8 @@ namespace cloud.charging.open.LocalController.Tests
         #region WhatAnOlderControllerLeftOpenIsTakenBack()
 
         /// <summary>
-        /// Both directories there already, open to everybody, with a file
-        /// written then: the controller made on them takes both back - the
+        /// The directories there already, open to everybody, with a file
+        /// written then: the controller made on them takes them back - the
         /// file on Windows by what it inherits.
         /// </summary>
         [Test]
