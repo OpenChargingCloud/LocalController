@@ -94,6 +94,14 @@ each is connected by itself, and the next endpoint of a peer where one cannot be
 reached. The oldest that connects by itself leads to the CSMS in charge, which is
 told what the controller says of its own accord.
 
+While no CSMS is connected, the controller answers a charging station that a
+part of a charging session was taken, and holds it back until the CSMS it
+belongs to is there again. The station does not send it a second time, so it is
+kept in `ocpp-buffer/` beside the configuration file - for its owner alone, as
+it says who charged where, and with which card - and survives a restart of the
+controller. At most 10,000 messages are held back for one CSMS; one more is
+refused, and the station keeps it itself.
+
 The station port is shared code as well: the `webSocketServer` section, the
 charging stations that may sign in and their login groups
 (`websocket-logins.json`), the chains a station's certificate may lead to
