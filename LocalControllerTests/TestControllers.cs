@@ -123,6 +123,39 @@ namespace cloud.charging.open.LocalController.Tests
 
         #endregion
 
+        #region ConfigurationOf(Controller)
+
+        /// <summary>
+        /// What the configuration file of a running controller says now.
+        /// </summary>
+        /// <remarks>
+        /// On Windows the file cannot be opened in the moment the controller
+        /// puts a new one in its place, and a test that waits for a change looks
+        /// into it often enough to meet that moment. So it is tried again for a
+        /// while.
+        /// </remarks>
+        public static JObject ConfigurationOf(LocalController Controller)
+        {
+
+            var until = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5);
+
+            while (true)
+            {
+                try
+                {
+                    return JObject.Parse(File.ReadAllText(Controller.ConfigFile.Path));
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException &&
+                                          DateTimeOffset.UtcNow < until)
+                {
+                    Thread.Sleep(20);
+                }
+            }
+
+        }
+
+        #endregion
+
         #region TemporaryDirectory(Purpose)
 
         /// <summary>

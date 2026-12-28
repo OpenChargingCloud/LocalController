@@ -313,7 +313,7 @@ namespace cloud.charging.open.LocalController.Tests
 
         private JObject? EntryInTheFile(String Id)
 
-            => (JObject.Parse(File.ReadAllText(controller.ConfigFile.Path))["meters"] as JArray)?.
+            => (TestControllers.ConfigurationOf(controller)["meters"] as JArray)?.
                    OfType<JObject>().
                    FirstOrDefault(entry => entry.Value<String>("id") == Id);
 
