@@ -366,6 +366,44 @@ namespace cloud.charging.open.LocalController.Tests
 
         #endregion
 
+        #region (private) KeyPinRejectedIsToldOrKept(Pin)
+
+        /// <summary>
+        /// That the key pin learned was rejected is told the CSMS, or kept for it: once, and naming that pin.
+        /// </summary>
+        /// <remarks>
+        /// Which of the two it is, is not said. The line is closed once the answer to the pin set is out,
+        /// and the event goes out beside it, after the events before it were taken: where the line is
+        /// closed first, it is kept. It leaves the queue only when a CSMS took it, so it is never in neither.
+        /// </remarks>
+        /// <param name="Pin">The key pin learned.</param>
+        private async Task KeyPinRejectedIsToldOrKept(KeyPin Pin)
+        {
+
+            // The queue is read first: what a CSMS takes in between is then among what it heard.
+            String[] ToldOrKept()
+            {
+
+                var kept = controller!.Node.OfflineQueue.Pending.
+                               Where (message => message.Kind == "SecurityEventNotification" && message.Payload.Value<String>("type") == "KeyPinRejected").
+                               Select(message => message.Payload).
+                               ToArray();
+
+                // Heard and not yet taken out of the queue is one event, not two.
+                return [.. kept.Concat(csms!.SecurityEvents("KeyPinRejected")).
+                                Select(payload => payload.Value<String>("techInfo") ?? "").
+                                Distinct()];
+
+            }
+
+            await Until(() => ToldOrKept().Length > 0, "That the key is rejected was told the CSMS, or kept for it", () => $"heard: {csms!.Heard()}");
+
+            Assert.That(ToldOrKept(), Has.Length.EqualTo(1).And.All.Contains(Pin.ToString()));
+
+        }
+
+        #endregion
+
         #region (private) PinSet(Pins, Version)
 
         /// <summary>
@@ -721,9 +759,7 @@ namespace cloud.charging.open.LocalController.Tests
             var (payload, id)  = PinSet(KeyPin.FromKey(other).ToHex(), 1);
             var taken          = await csms.Ask("SetVariables", payload, id);
 
-            // Not waited for here: the security event KeyPinRejected. The line is closed once the answer
-            // to the pin set is out, and the event waits in the controller's queue beside it - which of
-            // the two is first is not said (see APinSetWithAnotherKey_RefusesTheCSMS, which asks for it).
+            await KeyPinRejectedIsToldOrKept(pin);
             await Until(() => !controller!.CSMSConnected && csms.Connections == 0, "The line was closed",
                         () => $"heard: {csms.Heard()}; said: {controller!.CSMSLastProblem}");
 
@@ -758,17 +794,19 @@ namespace cloud.charging.open.LocalController.Tests
 
             await AControllerThatLearnsTheKeyOfItsCSMS();
 
+            var pin            = KeyPin.FromCertificate(csms!.Certificate);
+
             using var other    = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             var (payload, id)  = PinSet(KeyPin.FromKey(other).ToHex(), 1);
-            var taken          = await csms!.Ask("SetVariables", payload, id);
+            var taken          = await csms.Ask("SetVariables", payload, id);
 
-            await Until(() => csms.SecurityEvents("KeyPinRejected").Length > 0, "The CSMS was told its key is rejected");
+            await KeyPinRejectedIsToldOrKept(pin);
             await Until(() => !controller!.CSMSConnected && csms.Connections == 0, "The line was closed", () => controller!.CSMSLastProblem ?? "");
 
             Assert.Multiple(() => {
                 Assert.That(taken[2]?["setVariableResult"]?.Select(result => result.Value<String>("attributeStatus")), Is.All.EqualTo("Accepted"), taken.ToString());
                 Assert.That(controller!.UplinkJSON().Value<String>("serverKeyPinState"), Is.EqualTo("Configured"));
-                Assert.That(controller.UplinkJSON()["serverKeyPins"]?.Select(pin => pin.Value<String>()), Is.EqualTo(new[] { KeyPin.FromKey(other).ToHex() }));
+                Assert.That(controller.UplinkJSON()["serverKeyPins"]?.Select(one => one.Value<String>()), Is.EqualTo(new[] { KeyPin.FromKey(other).ToHex() }));
             });
 
         }
