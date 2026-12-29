@@ -663,7 +663,7 @@ namespace cloud.charging.open.LocalController.Tests
                                           TOTPSettings.DefaultValidityTime,
                                           TOTPSettings.DefaultLength,
                                           TOTPSettings.DefaultAlphabet,
-                                          org.GraphDefined.Vanaheimr.Hermod.TOTPHashAlgorithm.SHA256).ToTOTPConfig();
+                                          org.GraphDefined.Vanaheimr.TOTP.TOTPHashAlgorithm.SHA256).ToTOTPConfig();
 
             var client = new SshMessageClient(new SshMessageClientOptions {
                                                   Host          = "127.0.0.1",
