@@ -72,11 +72,6 @@ namespace cloud.charging.open.LocalController.OpenADR
         /// </summary>
         public const Int32  PageSize  = VENClient.PageSize;
 
-        /// <summary>
-        /// The most pages of a list asked for.
-        /// </summary>
-        public const Int32  MaxPages  = VENClient.MaxPages;
-
         private OpenADRMessageEndpoint?  subscribedOver;
 
         #endregion
@@ -109,6 +104,27 @@ namespace cloud.charging.open.LocalController.OpenADR
 
             return await GetAll(endpoint, OpenADRActions.GetEvents, "events", [ new ("active", true) ], CancellationToken).ConfigureAwait(false);
 
+        }
+
+        #endregion
+
+        #region GetEvent(EventId, CancellationToken)
+
+        public async Task<JObject?> GetEvent(String             EventId,
+                                             CancellationToken  CancellationToken = default)
+        {
+            try
+            {
+                return await Ask(EndpointNow(),
+                                 OpenADRActions.GetEvent,
+                                 OpenADRActions.Request(OpenADRActions.GetEvent, Id: EventId),
+                                 $"the event '{EventId}'",
+                                 CancellationToken).ConfigureAwait(false);
+            }
+            catch (VTNException e) when (e.Status is HttpStatusCode.NotFound or HttpStatusCode.Gone)
+            {
+                return null;
+            }
         }
 
         #endregion
@@ -232,36 +248,30 @@ namespace cloud.charging.open.LocalController.OpenADR
 
         #region (private) GetAll(Endpoint, Action, What, Query, CancellationToken)
 
-        private async Task<IReadOnlyList<JObject>> GetAll(OpenADRMessageEndpoint                  Endpoint,
-                                                          String                                  Action,
-                                                          String                                  What,
-                                                          IEnumerable<KeyValuePair<String, JToken?>>  Query,
-                                                          CancellationToken                       CancellationToken)
-        {
+        private Task<IReadOnlyList<JObject>> GetAll(OpenADRMessageEndpoint                      Endpoint,
+                                                    String                                      Action,
+                                                    String                                      What,
+                                                    IEnumerable<KeyValuePair<String, JToken?>>  Query,
+                                                    CancellationToken                           CancellationToken)
 
-            var all = new List<JObject>();
+            => VTNPages.ReadAll(What, async skip => {
 
-            for (var page = 0; page < MaxPages; page++)
-            {
+                   var answer = await Ask(Endpoint,
+                                          Action,
+                                          OpenADRActions.Request(Action, Query: [ .. Query, new ("skip", skip), new ("limit", PageSize) ]),
+                                          $"its {What}",
+                                          CancellationToken).ConfigureAwait(false);
 
-                var answer = await Ask(Endpoint,
-                                       Action,
-                                       OpenADRActions.Request(Action, Query: [ .. Query, new ("skip", page * PageSize), new ("limit", PageSize) ]),
-                                       $"its {What}",
-                                       CancellationToken).ConfigureAwait(false);
+                   try
+                   {
+                       return OpenADRActions.ListOf(Action, answer);
+                   }
+                   catch (OpenADRMessageException e)
+                   {
+                       throw new VTNException($"The VTN over {URL} did not list its {What}: {e.Message}", null, e);
+                   }
 
-                var list = OpenADRActions.ListOf(Action, answer);
-
-                all.AddRange(list);
-
-                if (list.Count < PageSize)
-                    return all;
-
-            }
-
-            throw new VTNException($"The VTN listed more than {MaxPages * PageSize} {What}; this local controller stopped reading there.");
-
-        }
+               });
 
         #endregion
 
@@ -289,7 +299,9 @@ namespace cloud.charging.open.LocalController.OpenADR
                 return outcome.Payload;
 
             throw new VTNException($"The VTN over {URL} did not answer '{Action}' for {What}: {outcome.ErrorCode}: {outcome.ErrorDescription}",
-                                   outcome.Status is Int32 status ? (HttpStatusCode) status : null);
+                                   outcome.Status is Int32 status                         ? (HttpStatusCode) status
+                                 : outcome.ErrorCode == OpenADRMessageErrors.NotFound    ? HttpStatusCode.NotFound
+                                 :                                                         null);
 
         }
 
@@ -346,6 +358,9 @@ namespace cloud.charging.open.LocalController.OpenADR
 
         public Task<IReadOnlyList<JObject>> GetEvents(CancellationToken CancellationToken = default)
             => Now.GetEvents(CancellationToken);
+
+        public Task<JObject?> GetEvent(String EventId, CancellationToken CancellationToken = default)
+            => Now.GetEvent(EventId, CancellationToken);
 
         public Task<IReadOnlyList<JObject>> GetReports(CancellationToken CancellationToken = default)
             => Now.GetReports(CancellationToken);

@@ -88,8 +88,8 @@ namespace cloud.charging.open.LocalController.OpenADR
         public const Int32  PageSize  = 50;
 
         /// <summary>
-        /// The most pages read in one go: two thousand five hundred events meant
-        /// for one charging pool are not a list, they are a VTN gone wrong.
+        /// The most full pages read in one go: two thousand five hundred events
+        /// meant for one charging pool are not a list, they are a VTN gone wrong.
         /// </summary>
         public const Int32  MaxPages  = 50;
 
@@ -316,6 +316,28 @@ namespace cloud.charging.open.LocalController.OpenADR
 
         #endregion
 
+        #region GetEvent(EventId, CancellationToken)
+
+        /// <summary>
+        /// One event, or null where the VTN says that there is none.
+        /// </summary>
+        public async Task<JObject?> GetEvent(String             EventId,
+                                             CancellationToken  CancellationToken = default)
+        {
+
+            var (status, json) = await Authorized(() => new HttpRequestMessage(HttpMethod.Get, new Uri(VTNURL, $"events/{Uri.EscapeDataString(EventId)}")),
+                                                  CancellationToken).ConfigureAwait(false);
+
+            return status switch {
+                       HttpStatusCode.OK when json is JObject gridEvent  => gridEvent,
+                       HttpStatusCode.NotFound or HttpStatusCode.Gone    => null,
+                       _  => throw new VTNException($"The VTN did not say whether it still has the event '{EventId}': {Said(status, json)}", status)
+                   };
+
+        }
+
+        #endregion
+
         #region GetReports(CancellationToken)
 
         /// <summary>
@@ -357,37 +379,26 @@ namespace cloud.charging.open.LocalController.OpenADR
         #region (private) GetAll(Path, CancellationToken)
 
         /// <summary>
-        /// A list of the VTN, "?skip" and "?limit" until a page is not full.
+        /// A list of the VTN, "?skip" and "?limit", see <see cref="VTNPages"/>.
         /// </summary>
-        private async Task<IReadOnlyList<JObject>> GetAll(String             Path,
-                                                          CancellationToken  CancellationToken,
-                                                          String?            Query   = null)
-        {
+        private Task<IReadOnlyList<JObject>> GetAll(String             Path,
+                                                    CancellationToken  CancellationToken,
+                                                    String?            Query   = null)
 
-            var all = new List<JObject>();
+            => VTNPages.ReadAll(Path, async skip => {
 
-            for (var page = 0; page < MaxPages; page++)
-            {
+                   var (status, json) = await Authorized(() => new HttpRequestMessage(HttpMethod.Get, new Uri(VTNURL, $"{Path}?{(Query is not null ? Query + "&" : "")}skip={skip}&limit={PageSize}")),
+                                                         CancellationToken).ConfigureAwait(false);
 
-                var (status, json) = await Authorized(() => new HttpRequestMessage(HttpMethod.Get, new Uri(VTNURL, $"{Path}?{(Query is not null ? Query + "&" : "")}skip={page * PageSize}&limit={PageSize}")),
-                                                      CancellationToken).ConfigureAwait(false);
+                   if (status != HttpStatusCode.OK)
+                       throw new VTNException($"The VTN did not list its {Path}: {Said(status, json)}", status);
 
-                if (status != HttpStatusCode.OK)
-                    throw new VTNException($"The VTN did not list its {Path}: {Said(status, json)}", status);
+                   if (json is not JArray array)
+                       throw new VTNException($"The VTN listed its {Path} as something else than a JSON array.", status);
 
-                if (json is not JArray array)
-                    throw new VTNException($"The VTN listed its {Path} as something else than a JSON array.", status);
+                   return [ .. array.OfType<JObject>() ];
 
-                all.AddRange(array.OfType<JObject>());
-
-                if (array.Count < PageSize)
-                    return all;
-
-            }
-
-            throw new VTNException($"The VTN listed more than {MaxPages * PageSize} {Path}; this local controller stopped reading there.");
-
-        }
+               });
 
         #endregion
 

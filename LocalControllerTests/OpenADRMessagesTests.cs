@@ -76,6 +76,8 @@ namespace cloud.charging.open.LocalController.Tests
             public String                   URL             => $"ws://127.0.0.1:{Port.ToUInt16()}/lc-1";
             public ConcurrentQueue<String>  Asked           { get; } = new ();
             public Int32?                   FailEventsWith  { get; set; }
+            public JObject?                 EventsAnswer    { get; set; }
+            public Boolean                  ListsNoEvents   { get; set; }
 
             public IReadOnlyList<JObject>   Reports         { get { lock (stateLock) return [ .. reports ];       } }
             public IReadOnlyList<JObject>   Subscriptions   { get { lock (stateLock) return [ .. subscriptions ]; } }
@@ -172,7 +174,13 @@ namespace cloud.charging.open.LocalController.Tests
                         case OpenADRActions.GetEvents:
                             if (FailEventsWith is Int32 status)
                                 return Task.FromResult(OpenADRCallOutcome.Fail(OpenADRActions.ErrorCodeOf(status), "Refused.", new JObject(new JProperty("status", status))));
-                            return Task.FromResult(OpenADRCallOutcome.Ok(new JObject(new JProperty("events", new JArray(events)))));
+                            return Task.FromResult(OpenADRCallOutcome.Ok(EventsAnswer ??
+                                                                         new JObject(new JProperty("events", ListsNoEvents ? new JArray() : new JArray(events)))));
+
+                        case OpenADRActions.GetEvent:
+                            return Task.FromResult(events.FirstOrDefault(json => json.Value<String>("id") == Payload.Value<String>("eventID")) is JObject gridEvent
+                                                       ? OpenADRCallOutcome.Ok(gridEvent)
+                                                       : OpenADRCallOutcome.Fail(OpenADRMessageErrors.NotFound, "There is no such event."));
 
                         case OpenADRActions.GetReports:
                             return Task.FromResult(OpenADRCallOutcome.Ok(new JObject(new JProperty("reports", new JArray(reports)))));
@@ -433,6 +441,63 @@ namespace cloud.charging.open.LocalController.Tests
             var said = await lc.PollOpenADR();
 
             Assert.That(said, Does.Contain(OpenADRMessageErrors.NotFound));
+
+        }
+
+        #endregion
+
+        #region AnAnswerWithoutItsList_LeavesTheLimits(Answer)
+
+        /// <summary>
+        /// An answer that has no list of events says nothing of the events.
+        /// </summary>
+        [TestCase("{}")]
+        [TestCase("{ \"events\": null }")]
+        public async Task AnAnswerWithoutItsList_LeavesTheLimits(String Answer)
+        {
+
+            vtn.Send(44);
+
+            var lc = await AController();
+
+            await Until(() => lc.ImportLimitNow?.KW == 44 && vtn.Reports.Count == 1, "the limit read and reported on");
+
+            vtn.EventsAnswer = JObject.Parse(Answer);
+
+            var said = await lc.PollOpenADR();
+
+            Assert.Multiple(() => {
+                Assert.That(said,                   Does.Contain("no list 'events'"));
+                Assert.That(lc.ImportLimitNow?.KW,  Is.EqualTo(44));
+            });
+
+        }
+
+        #endregion
+
+        #region AnEventNotListed_IsAskedForBeforeItsLimitGoes()
+
+        /// <summary>
+        /// As over the REST API: an event is gone once the VTN says so.
+        /// </summary>
+        [Test]
+        public async Task AnEventNotListed_IsAskedForBeforeItsLimitGoes()
+        {
+
+            var gridEvent  = vtn.Send(44);
+            var lc         = await AController();
+
+            await Until(() => lc.ImportLimitNow?.KW == 44 && vtn.Reports.Count == 1, "the limit read and reported on");
+
+            vtn.ListsNoEvents = true;
+
+            Assert.That(await lc.PollOpenADR(),  Is.Null);
+            Assert.That(lc.ImportLimitNow?.KW,   Is.EqualTo(44));
+
+            vtn.Withdraw(gridEvent);
+
+            Assert.That(await lc.PollOpenADR(),  Is.Null);
+            Assert.That(lc.ImportLimitNow,       Is.Null);
 
         }
 

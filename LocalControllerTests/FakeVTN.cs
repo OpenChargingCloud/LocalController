@@ -82,6 +82,33 @@ namespace cloud.charging.open.LocalController.Tests
         public HashSet<String>  RefuseReportsOn  { get; } = [];
 
         /// <summary>
+        /// The most events listed at once, whatever is asked for.
+        /// </summary>
+        public Int32            MaxPageSize       { get; set; } = 50;
+
+        /// <summary>
+        /// Whether "skip" and "limit" are not known, and every event is listed.
+        /// </summary>
+        public Boolean          IgnoresPaging     { get; set; }
+
+        /// <summary>
+        /// What happens before a page of the events is made, by its "skip".
+        /// </summary>
+        public Action<Int32>?   BeforePage        { get; set; }
+
+        /// <summary>
+        /// The events, one event, or the reports are answered with this status.
+        /// </summary>
+        public HTTPStatusCode?  FailEvents        { get; set; }
+        public HTTPStatusCode?  FailEvent         { get; set; }
+        public HTTPStatusCode?  FailReports       { get; set; }
+
+        /// <summary>
+        /// The events asked for by their identifications.
+        /// </summary>
+        public List<String>     SingleRequests    { get; } = [];
+
+        /// <summary>
         /// What the last token request said in its Authorization header.
         /// </summary>
         public String?  LastTokenAuthorization  { get; private set; }
@@ -111,6 +138,7 @@ namespace cloud.charging.open.LocalController.Tests
             api.AddHandler(root + "auth/server",  GetAuthServer,  HTTPMethod.GET);
             api.AddHandler(root + "auth/token",   PostToken,      HTTPMethod.POST);
             api.AddHandler(root + "events",       GetEvents,      HTTPMethod.GET);
+            api.AddHandler(root + "events/{eventId}", GetEvent,   HTTPMethod.GET);
             api.AddHandler(root + "reports",      GetReports,     HTTPMethod.GET);
             api.AddHandler(root + "reports",      PostReport,     HTTPMethod.POST);
 
@@ -257,13 +285,44 @@ namespace cloud.charging.open.LocalController.Tests
 
             ActiveAsked = Request.QueryString.GetString("active");
 
+            if (FailEvents is HTTPStatusCode status)
+                return Problem(Request, status, "The events are not listed.");
+
+            var skip   = Int32.Parse(Request.QueryString.GetString("skip")  ?? "0");
+            var limit  = Int32.Parse(Request.QueryString.GetString("limit") ?? "50");
+
+            BeforePage?.Invoke(skip);
+
             JObject[] page;
 
             lock (stateLock)
-                page = [ .. events.Skip(Int32.Parse(Request.QueryString.GetString("skip") ?? "0")).
-                                   Take(Int32.Parse(Request.QueryString.GetString("limit") ?? "50")) ];
+                page = IgnoresPaging
+                           ? [ .. events ]
+                           : [ .. events.Skip(skip).Take(Math.Min(limit, MaxPageSize)) ];
 
             return JSON(Request, HTTPStatusCode.OK, new JArray(page));
+
+        }
+
+        private Task<HTTPResponse> GetEvent(HTTPRequest Request)
+        {
+
+            if (!SignedIn(Request))
+                return Unauthorized(Request);
+
+            var id = Request.ParsedURLParameters[0];
+
+            JObject? gridEvent;
+
+            lock (stateLock)
+            {
+                SingleRequests.Add(id);
+                gridEvent = events.FirstOrDefault(json => json.Value<String>("id") == id);
+            }
+
+            return FailEvent is HTTPStatusCode status ? Problem(Request, status, "This event is not said.")
+                 : gridEvent is not null              ? JSON   (Request, HTTPStatusCode.OK, gridEvent)
+                 :                                      Problem(Request, HTTPStatusCode.NotFound, $"There is no event '{id}'.");
 
         }
 
@@ -272,6 +331,9 @@ namespace cloud.charging.open.LocalController.Tests
 
             if (!SignedIn(Request))
                 return Unauthorized(Request);
+
+            if (FailReports is HTTPStatusCode status)
+                return Problem(Request, status, "The reports are not listed.");
 
             lock (stateLock)
                 return JSON(Request, HTTPStatusCode.OK, new JArray(reports));

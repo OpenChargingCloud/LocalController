@@ -81,6 +81,14 @@ namespace cloud.charging.open.LocalController.OpenADR
         Task<IReadOnlyList<JObject>> GetEvents(CancellationToken CancellationToken = default);
 
         /// <summary>
+        /// The event of the given identification; null where the VTN says that
+        /// there is none - and only then: anything else it does not answer with
+        /// the event is a <see cref="VTNException"/>.
+        /// </summary>
+        Task<JObject?> GetEvent(String             EventId,
+                                CancellationToken  CancellationToken = default);
+
+        /// <summary>
         /// The reports of this VEN.
         /// </summary>
         Task<IReadOnlyList<JObject>> GetReports(CancellationToken CancellationToken = default);

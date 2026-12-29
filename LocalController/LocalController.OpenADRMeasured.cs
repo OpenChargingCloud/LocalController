@@ -137,13 +137,15 @@ namespace cloud.charging.open.LocalController
         #endregion
 
 
-        #region (private) WatchTheMeasuredReports(Events)
+        #region (private) WatchTheMeasuredReports(Events, Unsure)
 
         /// <summary>
         /// Follow the events that ask for what the grid connection draws, and
-        /// forget those the VTN no longer lists.
+        /// forget those the VTN no longer has - but not those it did not say
+        /// that of.
         /// </summary>
-        private void WatchTheMeasuredReports(IReadOnlyList<Event> Events)
+        private void WatchTheMeasuredReports(IReadOnlyList<Event>  Events,
+                                             IReadOnlySet<String>  Unsure)
         {
 
             lock (measuredLock)
@@ -151,7 +153,7 @@ namespace cloud.charging.open.LocalController
 
                 var listed = Events.Select(gridEvent => gridEvent.Id!.Value.ToString()).ToHashSet(StringComparer.Ordinal);
 
-                foreach (var gone in measuredEvents.Keys.Where(id => !listed.Contains(id)).ToArray())
+                foreach (var gone in measuredEvents.Keys.Where(id => !listed.Contains(id) && !Unsure.Contains(id)).ToArray())
                     measuredEvents.Remove(gone);
 
                 foreach (var gridEvent in Events)

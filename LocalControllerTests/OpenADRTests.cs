@@ -24,6 +24,8 @@ using Newtonsoft.Json.Linq;
 
 using NUnit.Framework;
 
+using org.GraphDefined.Vanaheimr.Hermod.HTTP;
+
 using cloud.charging.open.protocols.WWCP.Node.TestKit;
 
 using cloud.charging.open.LocalController.Configuration;
@@ -421,6 +423,190 @@ namespace cloud.charging.open.LocalController.Tests
 
             // Started again for the TearDown, which stops it.
             vtn = await FakeVTN.Started(VENName, Secret);
+
+        }
+
+        #endregion
+
+        #region (private) PricesNow(Count) / ALimitNow() / Settled(Controller)
+
+        /// <summary>
+        /// Events without a limit, to have a list of several pages.
+        /// </summary>
+        private String[] PricesNow(Int32 Count)
+
+            => [ .. Enumerable.Range(0, Count).Select(i => vtn.Send("PRICE", i, DateTimeOffset.UtcNow, TimeSpan.FromHours(1))) ];
+
+        private String ALimitNow()
+
+            => vtn.Send("IMPORT_CAPACITY_LIMIT", 44, DateTimeOffset.UtcNow, TimeSpan.FromHours(1));
+
+        /// <summary>
+        /// The limit is read, and the poll of the start is over, which may have
+        /// waited behind the first one asked for here: what the VTN is asked
+        /// from now on, the test asked it.
+        /// </summary>
+        private static async Task Settled(LocalController Controller)
+        {
+
+            for (var i = 0; i < 3; i++)
+                Assert.That(await Controller.PollOpenADR(), Is.Null);
+
+            Assert.That(Controller.ImportLimitNow?.KW, Is.EqualTo(44));
+
+        }
+
+        #endregion
+
+        #region AVTNThatDoesNotListItsEvents_LeavesTheLimits()
+
+        [Test]
+        public async Task AVTNThatDoesNotListItsEvents_LeavesTheLimits()
+        {
+
+            ALimitNow();
+
+            var lc = await AController();
+            await Settled(lc);
+
+            vtn.FailEvents = HTTPStatusCode.InternalServerError;
+
+            Assert.That(await lc.PollOpenADR(),  Does.Contain("did not list its events"));
+            Assert.That(lc.ImportLimitNow?.KW,   Is.EqualTo(44));
+
+        }
+
+        #endregion
+
+        #region EveryEventIsRead_HoweverTheVTNPages(MaxPageSize, IgnoresPaging)
+
+        /// <summary>
+        /// A page shorter than asked for is not the last one, and a VTN that
+        /// lists everything at every page is not asked for ever.
+        /// </summary>
+        [TestCase(50, false)]
+        [TestCase(10, false)]
+        [TestCase(50, true)]
+        public async Task EveryEventIsRead_HoweverTheVTNPages(Int32 MaxPageSize, Boolean IgnoresPaging)
+        {
+
+            vtn.MaxPageSize    = MaxPageSize;
+            vtn.IgnoresPaging  = IgnoresPaging;
+
+            PricesNow(60);
+            ALimitNow();
+
+            await Settled(await AController());
+
+        }
+
+        #endregion
+
+        #region AnEventBetweenTwoPages_KeepsItsLimit()
+
+        /// <summary>
+        /// An event goes while the list is read: the first one of the second
+        /// page moves up to the first page, which was read already. It is asked
+        /// for by its identification, and its limit stays.
+        /// </summary>
+        [Test]
+        public async Task AnEventBetweenTwoPages_KeepsItsLimit()
+        {
+
+            var prices  = PricesNow(50);
+            var id      = ALimitNow();
+
+            var lc      = await AController();
+            await Settled(lc);
+
+            Assert.That(vtn.SingleRequests, Is.Empty, "asked for an event that was listed");
+
+            vtn.BeforePage = skip => {
+                if (skip == 50)
+                    vtn.Withdraw(prices[0]);
+            };
+
+            Assert.That(await lc.PollOpenADR(), Is.Null);
+
+            Assert.Multiple(() => {
+                Assert.That(vtn.SingleRequests,     Is.EqualTo(new[] { id }));
+                Assert.That(lc.ImportLimitNow?.KW,  Is.EqualTo(44));
+            });
+
+        }
+
+        #endregion
+
+        #region AnEventTheVTNDoesNotSayIsGone_KeepsItsLimit()
+
+        /// <summary>
+        /// No longer listed, and the VTN does not say whether there still is
+        /// one: the limit stays, a new one is taken all the same, and the
+        /// problem is said - until the VTN says that it is gone.
+        /// </summary>
+        [Test]
+        public async Task AnEventTheVTNDoesNotSayIsGone_KeepsItsLimit()
+        {
+
+            var id = ALimitNow();
+
+            var lc = await AController();
+            await Settled(lc);
+
+            vtn.Withdraw(id);
+            vtn.FailEvent = HTTPStatusCode.InternalServerError;
+            vtn.Send("EXPORT_CAPACITY_LIMIT", 7, DateTimeOffset.UtcNow, TimeSpan.FromHours(1));
+
+            var problem = await lc.PollOpenADR();
+
+            Assert.Multiple(() => {
+                Assert.That(problem,                Does.Contain("did not say whether").And.Contain(id));
+                Assert.That(lc.OpenADRLastProblem,  Is.EqualTo(problem));
+                Assert.That(lc.ImportLimitNow?.KW,  Is.EqualTo(44));
+                Assert.That(lc.ExportLimitNow?.KW,  Is.EqualTo(7));
+            });
+
+            vtn.FailEvent = null;
+
+            Assert.That(await lc.PollOpenADR(), Is.Null);
+
+            Assert.Multiple(() => {
+                Assert.That(lc.OpenADRLastProblem,  Is.Null);
+                Assert.That(lc.ImportLimitNow,      Is.Null);
+                Assert.That(lc.ExportLimitNow?.KW,  Is.EqualTo(7));
+            });
+
+        }
+
+        #endregion
+
+        #region AVTNThatDoesNotListTheReports_LimitsAllTheSame()
+
+        /// <summary>
+        /// Which events were reported on is asked after the limits were taken:
+        /// a VTN that does not say it limits all the same. Nothing is reported
+        /// until it does, as it might be reported twice.
+        /// </summary>
+        [Test]
+        public async Task AVTNThatDoesNotListTheReports_LimitsAllTheSame()
+        {
+
+            vtn.FailReports = HTTPStatusCode.Forbidden;
+
+            var id = ALimitNow();
+            var lc = await AController();
+
+            Assert.That(await lc.PollOpenADR(), Does.Contain("did not list its reports"));
+
+            Assert.Multiple(() => {
+                Assert.That(lc.ImportLimitNow?.KW,  Is.EqualTo(44));
+                Assert.That(vtn.ReportRequests,     Is.Zero);
+            });
+
+            vtn.FailReports = null;
+
+            Assert.That(await lc.PollOpenADR(), Is.Null);
+            Assert.That(vtn.Reports.Select(report => report.Value<String>("eventID")), Is.EqualTo(new[] { id }));
 
         }
 

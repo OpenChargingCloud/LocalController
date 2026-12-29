@@ -648,8 +648,24 @@ namespace cloud.charging.open.LocalController
                 try
                 {
 
+                    var events      = await client.GetEvents(CancellationToken).ConfigureAwait(false);
+
+                    venSignedIn     = true;
+                    lastReadAt      = TimeProvider.GetUtcNow();
+
+                    var (missed, unsure, unsureProblem) = await AskForTheMissing(client, events, CancellationToken).ConfigureAwait(false);
+
+                    var (limits, parsed, unreadable) = LimitsOf([ .. events, .. missed ]);
+
+                    TakeLimits([ .. limits, .. gridLimits.Where(limit => unsure.Contains(limit.EventId.ToString())) ]);
+
+                    // Which of them ask for what the grid connection draws;
+                    // see LocalController.OpenADRMeasured.cs.
+                    WatchTheMeasuredReports(parsed, unsure);
+
                     #region Which events were reported on already: asked once after every start
 
+                    // After the limits: they hold, whatever becomes of the reports.
                     if (reportedEvents is null)
                     {
                         var reports    = await client.GetReports(CancellationToken).ConfigureAwait(false);
@@ -657,19 +673,6 @@ namespace cloud.charging.open.LocalController
                     }
 
                     #endregion
-
-                    var events      = await client.GetEvents(CancellationToken).ConfigureAwait(false);
-
-                    venSignedIn     = true;
-                    lastReadAt      = TimeProvider.GetUtcNow();
-
-                    var (limits, parsed, unreadable) = LimitsOf(events);
-
-                    TakeLimits(limits);
-
-                    // Which of them ask for what the grid connection draws;
-                    // see LocalController.OpenADRMeasured.cs.
-                    WatchTheMeasuredReports(parsed);
 
                     #region One report on every event, once
 
@@ -715,7 +718,7 @@ namespace cloud.charging.open.LocalController
                     // asked for is over.
                     await SendTheMeasuredReports(client, CancellationToken).ConfigureAwait(false);
 
-                    if (openADRProblem is not null && openADRProblem != openADRUnreadable)
+                    if (openADRProblem is not null && openADRProblem != openADRUnreadable && unsureProblem is null)
                         Log.Notice($"The OpenADR VTN at {client.VTNURL} answers again.", "openadr");
 
                     if (openADRUnreadable is not null && unreadable.Count == 0)
@@ -724,7 +727,13 @@ namespace cloud.charging.open.LocalController
                     // Each was logged when it was first seen; as a problem they
                     // are said for as long as the VTN lists them.
                     openADRUnreadable  = UnreadableProblem(unreadable, client.VTNURL);
-                    openADRProblem     = openADRUnreadable;
+
+                    var problems       = String.Join(" ", new[] { unsureProblem, openADRUnreadable }.OfType<String>());
+
+                    if (unsureProblem is not null && problems != openADRProblem)
+                        Log.Warning(unsureProblem, "openadr");
+
+                    openADRProblem     = problems.Length > 0 ? problems : null;
 
                     return openADRProblem;
 
@@ -762,6 +771,74 @@ namespace cloud.charging.open.LocalController
             {
                 openADRGate.Release();
             }
+
+        }
+
+        #endregion
+
+        #region (private) AskForTheMissing(Client, Events, CancellationToken)
+
+        /// <summary>
+        /// Ask the VTN for each event that is still of use here - a limit of it
+        /// is not over, or a report on what it measures is due - and that it did
+        /// not list.
+        /// </summary>
+        /// <remarks>
+        /// Not listed is not yet withdrawn: where an event goes while a list of
+        /// several pages is read, the ones behind it move up, and one of them is
+        /// on neither page. So an event is gone once the VTN says that it has
+        /// none of its identification.
+        /// </remarks>
+        /// <returns>The events it still has; the identifications of those it did
+        /// not say it of, which are kept as they are; and why it did not.</returns>
+        private async Task<(List<JObject> Missed, HashSet<String> Unsure, String? Problem)>
+
+            AskForTheMissing(IVTNClient            Client,
+                             IEnumerable<JObject>  Events,
+                             CancellationToken     CancellationToken)
+
+        {
+
+            var now      = TimeProvider.GetUtcNow();
+            var listed   = Events.Select(json => json["id"]?.ToString()).OfType<String>().ToHashSet(StringComparer.Ordinal);
+            var missing  = gridLimits.Where (limit => !limit.IsOverAt(now)).
+                                      Select(limit => limit.EventId.ToString()).
+                                      Concat(MeasuredReports().Select(measured => measured.EventId)).
+                                      Distinct().
+                                      Where (id => !listed.Contains(id)).
+                                      ToArray();
+
+            var missed   = new List<JObject>();
+
+            for (var i = 0; i < missing.Length; i++)
+            {
+                try
+                {
+
+                    if (await Client.GetEvent(missing[i], CancellationToken).ConfigureAwait(false) is not JObject gridEvent)
+                        continue;
+
+                    if (gridEvent["id"]?.ToString() != missing[i])
+                        throw new VTNException($"The VTN answered with something else than the event '{missing[i]}'.");
+
+                    missed.Add(gridEvent);
+
+                }
+                catch (VTNException e)
+                {
+
+                    // The others are not asked for: a VTN that does not answer
+                    // would be waited for once for each of them.
+                    var unsure = missing[i..];
+
+                    return (missed,
+                            unsure.ToHashSet(StringComparer.Ordinal),
+                            $"The OpenADR VTN at {Client.VTNURL} no longer lists {unsure.Length} event(s), and did not say whether they are withdrawn, so they are kept: {e.Message}");
+
+                }
+            }
+
+            return (missed, [], null);
 
         }
 

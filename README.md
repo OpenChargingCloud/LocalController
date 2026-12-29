@@ -363,12 +363,16 @@ it asks for the events meant for it: each interval of an event is a limit,
 the lowest of each kind holds. They are logged as they come and go, shown by
 the JSON API and the command line, and not yet passed on to the charging
 stations. On every event the controller sends one report, saying what it took
-from it; which ones it has reported on is asked of the VTN after a start, so
-none is reported on twice. The VTN's certificate is judged as the CSMS's is. A
-VTN that cannot be reached is said once, and the limits read last stay until
-they are over. An event that could not be read is passed over, and is the
-connection's `lastProblem` for as long as the VTN lists it: a limit in it does
-not hold here. There is no page for it yet: `GET`/`PUT
+from it; which ones it has reported on is asked of the VTN after a start, once
+the limits are taken, so none is reported on twice, and a VTN that does not say
+it limits all the same. The VTN's certificate is judged as the CSMS's is. A
+VTN that cannot be reached, or answers without a list of events, is said once,
+and the limits read last stay until they are over. Nor is an event withdrawn
+because it is no longer listed: it is asked for by its identification, and its
+limit goes once the VTN says that there is none. Where it does not say, the
+limit stays, and that is the connection's `lastProblem`. An event that could not
+be read is passed over, and is the `lastProblem` for as long as the VTN lists
+it: a limit in it does not hold here. There is no page for it yet: `GET`/`PUT
 /api/v1/configuration/openADR`, `PUT`/`DELETE .../openADR/credentials` with
 `{ "clientSecret" }`, and `POST .../openADR/poll` - `openadr:read`,
 `openadr:edit` and `openadr:run`.
