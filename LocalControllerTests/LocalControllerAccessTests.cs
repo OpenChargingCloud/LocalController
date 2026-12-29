@@ -619,8 +619,21 @@ namespace cloud.charging.open.LocalController.Tests
 
             await station.ConnectAsync(new Uri($"ws://127.0.0.1:{controller.OCPPServerSettings.TCPPort}"), timeout.Token);
 
+            // The line stands for the station as soon as its handshake was answered; that
+            // the station was seen is noted a moment after that.
             var whileThere     = await support.GetAsync("api/v1/state");
             var text           = await whileThere.Content.ReadAsStringAsync();
+
+            for (var attempt = 0; attempt < 50 && whileThere.IsSuccessStatusCode && JObject.Parse(text)["stations"]?["seen"] is not JArray { Count: > 0 }; attempt++)
+            {
+
+                await Task.Delay(100);
+
+                whileThere     = await support.GetAsync("api/v1/state");
+                text           = await whileThere.Content.ReadAsStringAsync();
+
+            }
+
             var state          = JObject.Parse(text);
             var seen           = state["stations"]?["seen"] as JArray;
 
