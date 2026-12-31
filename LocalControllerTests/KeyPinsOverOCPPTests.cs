@@ -90,8 +90,7 @@ namespace cloud.charging.open.LocalController.Tests
                              HTTPPort:               Port,
                              RequireAuthentication:  false,
                              SecWebSocketProtocols:  [ "ocpp2.1" ],
-                             DisableWebSocketPings:  true,
-                             AutoStart:              true
+                             DisableWebSocketPings:  true
                          );
 
                 Server.OnTextMessageReceived += async (timestamp, server, connection, frame, eventTrackingId, text, cancellationToken) => {
@@ -119,6 +118,10 @@ namespace cloud.charging.open.LocalController.Tests
                     }
 
                 };
+
+                // Not before it hears what comes in: a controller that is calling already sends
+                // its first request at once, and one nobody took is neither kept nor answered.
+                Server.Start().GetAwaiter().GetResult();
 
             }
 
